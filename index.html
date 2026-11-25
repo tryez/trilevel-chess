@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tri-Level Chess</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a quiet games-room at night; the board is the hero, chrome stays out of the way.
+   IDEA: a stacked acrylic tri-level chess set in a glass display case.
+   PICTURE: the full-screen 3D stack of seven glass levels with ivory and obsidian pieces.
+   COLOUR and TYPE: deep teal-black ground, sea-glass tiles, mint for moves, coral for danger; Chakra Petch + Inter.
+   LAYOUT: canvas fills the screen; status card top-left, level boards right, level chips bottom. */
+:root{color-scheme:dark;--bg:#0c1517;--panel:rgba(16,30,33,.86);--line:rgba(160,220,215,.16);--ink:#e8f3f1;--mute:#93aeab;--mint:#7ef0a0;--coral:#ff6b5a;--glass:#cfe6e2}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif}
+canvas#scene{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+button{font:inherit;color:inherit;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
+button:hover{background:rgba(255,255,255,.12)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+h1,h2{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-height:1.05}
+
+#hud{position:fixed;top:14px;left:14px;width:min(330px,calc(100vw - 28px));padding:14px 16px;z-index:2}
+#hud h1{font-size:20px;letter-spacing:.01em}
+.turn{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:17px;font-weight:600}
+.sw{width:18px;height:18px;border-radius:50%;border:2px solid #9bb}
+.sw.w{background:#f4efe4}.sw.b{background:#15191b}
+.kings{display:flex;gap:14px;margin-top:6px;color:var(--mute);font-size:14px}
+.kings b{color:var(--ink);font-weight:600}
+.last{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--coral);color:#1a0b08;font-weight:700;margin-left:4px}
+#msg{margin-top:8px;font-size:14px;color:var(--mute);min-height:20px}
+#msg.warn{color:var(--coral);font-weight:600}
+#lastmove{margin-top:2px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+
+#topbtns{position:fixed;top:14px;right:14px;display:flex;gap:8px;z-index:3}
+#topbtns button{background:var(--panel);backdrop-filter:blur(10px);min-width:44px;min-height:44px}
+
+#levels{position:fixed;top:70px;right:14px;bottom:76px;width:174px;padding:10px;overflow-y:auto;z-index:2;display:flex;flex-direction:column;gap:10px}
+#levels.hidden{display:none}
+.lv{border-radius:8px;padding:4px;border:1px solid transparent}
+.lv.focus{border-color:var(--mint)}
+.lvh{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--mute);margin:0 2px 4px;cursor:pointer;user-select:none}
+.lvh b{color:var(--ink);font-family:'Chakra Petch';font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;border-radius:4px;overflow:hidden}
+.c{position:relative;display:flex;align-items:center;justify-content:center;font-size:13px;line-height:1;cursor:pointer;user-select:none}
+.c.l{background:#cfe0dc}.c.d{background:#6f958f}
+.air .c.l{background:#aec4d3}.air .c.d{background:#577590}
+.c.pw{color:#fff;text-shadow:0 0 2px #000,0 0 1px #000}
+.c.pb{color:#111;text-shadow:0 0 2px #fff}
+.c.last{box-shadow:inset 0 0 0 2px #e2ec7a}
+.c.sel{box-shadow:inset 0 0 0 2px #5ec8ff}
+.c.tgt::after{content:'';position:absolute;width:6px;height:6px;border-radius:50%;background:#1d8f4c;box-shadow:0 0 0 1px #c8ffd9}
+.c.cap{box-shadow:inset 0 0 0 2px var(--coral)}
+.c.warn{background:var(--coral)!important}
+
+#focusbar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:4px;padding:6px;z-index:2;max-width:calc(100vw - 28px);overflow-x:auto}
+#focusbar button{min-width:44px;min-height:44px;padding:0 10px;border-color:transparent;background:transparent;font-family:'Chakra Petch';font-weight:700}
+#focusbar button.army{color:#fff}
+#focusbar button:not(.army){color:var(--mute)}
+#focusbar button.on{background:var(--mint);color:#0c1517}
+
+.overlay{position:fixed;inset:0;background:rgba(5,10,11,.55);display:none;align-items:center;justify-content:center;z-index:10;padding:16px}
+.overlay.open{display:flex}
+.modal{width:min(420px,100%);max-height:calc(100vh - 32px);overflow-y:auto;padding:20px}
+.modal h2{font-size:24px;margin-bottom:14px}
+.modal .col{display:flex;flex-direction:column;gap:8px}
+.modal .row{display:flex;gap:8px;flex-wrap:wrap}
+.modal .row button{flex:1}
+.modal label{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:14px;color:var(--mute);margin-top:6px}
+.modal input[type=range]{flex:1;accent-color:var(--mint)}
+#confirmNew.armed{background:var(--coral);color:#1a0b08;border-color:var(--coral)}
+details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-weight:600}
+details ul{padding-left:18px;margin:8px 0;color:var(--mute);font-size:14px}
+details li{margin:3px 0}
+kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px;color:var(--ink)}
+#log{margin:8px 0 0;padding-left:22px;max-height:160px;overflow-y:auto;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.promo{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.promo button{min-height:72px;font-size:34px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
+.promo button span{font-size:12px;margin-top:4px;color:var(--mute)}
+#overText{color:var(--mute);margin:0 0 14px}
+#hint{position:fixed;left:14px;bottom:18px;font-size:13px;color:var(--mute);z-index:1;pointer-events:none}
+
+@media(max-width:700px){
+  #levels{top:auto;bottom:76px;left:14px;right:14px;width:auto;height:150px;flex-direction:row;overflow-x:auto;overflow-y:hidden}
+  .lv{flex:none;width:112px}
+  #hint{display:none}
+  #focusbar{gap:0;padding:4px}
+  #focusbar button{min-width:38px;padding:0 6px}
+  #hud{padding:10px 12px;width:min(250px,calc(100vw - 130px))}
+  #hud h1{font-size:16px}
+}
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<section id="hud" class="card" aria-live="polite">
+  <h1>Tri-Level Chess</h1>
+  <div class="turn"><span id="turnSw" class="sw w"></span><span id="turnText">White to move</span></div>
+  <div class="kings"><span id="kingsW"></span><span id="kingsB"></span></div>
+  <div id="msg"></div>
+  <div id="lastmove"></div>
+</section>
+
+<div id="topbtns">
+  <button id="btnLevels" title="Toggle level boards (L)" aria-label="Toggle level boards">▤</button>
+  <button id="btnMenu" title="Menu (Esc)" aria-label="Open menu">☰</button>
+</div>
+
+<aside id="levels" class="card" aria-label="Level boards"></aside>
+<nav id="focusbar" class="card" aria-label="Focus level"></nav>
+<div id="hint">Drag to rotate · scroll to zoom · right-drag to pan · <kbd>0</kbd>–<kbd>7</kbd> focus level</div>
+
+<div id="menu" class="overlay" role="dialog" aria-modal="true" aria-labelledby="menuTitle">
+  <div class="modal card">
+    <h2 id="menuTitle">Menu</h2>
+    <div class="col">
+      <button id="mResume">Resume</button>
+      <div class="row">
+        <button id="confirmNew">New game</button>
+        <button id="mUndo">Undo move</button>
+      </div>
+      <button id="mCam">Reset camera</button>
+      <label>Level spacing <input id="spacing" type="range" min="1.4" max="4" step="0.1" value="2.4"></label>
+      <label>Level boards panel <input id="showLevels" type="checkbox" checked></label>
+    </div>
+    <details>
+      <summary>Moves</summary>
+      <ol id="log"></ol>
+    </details>
+    <details>
+      <summary>Rules &amp; controls</summary>
+      <ul>
+        <li>8×8 board, 7 levels (A–G). Armies start on C, D and E; A, B, F, G start empty.</li>
+        <li>Each side has 3 kings. While you have 2 or more, kings are ordinary pieces: they can be captured and may move into danger.</li>
+        <li>Once you are down to your last king, normal check rules apply and checkmate ends the game.</li>
+        <li>Rook: 6 straight lines, including up and down. Bishop: 4 flat diagonals + 8 diagonals that climb or descend. Queen: both (18 lines).</li>
+        <li>Knight: any (2,1,0) jump in any orientation (24 targets). King: one step to any of the 26 neighbouring cells.</li>
+        <li>Pawn: one forward (two from its start rank), or one straight up/down. Captures diagonally forward on its level, or forward-diagonal one level up/down. Promotes on the far rank of any level.</li>
+        <li>Castling and en passant work within a level. Draws: 50 moves without a capture or forward pawn move, or threefold repetition.</li>
+        <li>Controls: drag to rotate, scroll/pinch to zoom, right-drag to pan. <kbd>0</kbd> show all, <kbd>1</kbd>–<kbd>7</kbd> focus a level, <kbd>U</kbd> undo, <kbd>L</kbd> level boards, <kbd>Esc</kbd> menu.</li>
+      </ul>
+    </details>
+  </div>
+</div>
+
+<div id="promoDlg" class="overlay" role="dialog" aria-modal="true" aria-labelledby="promoTitle">
+  <div class="modal card">
+    <h2 id="promoTitle">Promote pawn to</h2>
+    <div class="promo" id="promoBtns"></div>
+  </div>
+</div>
+
+<div id="overDlg" class="overlay" role="dialog" aria-modal="true" aria-labelledby="overTitle">
+  <div class="modal card">
+    <h2 id="overTitle">Game over</h2>
+    <p id="overText"></p>
+    <div class="row" style="display:flex;gap:8px">
+      <button id="overNew" style="flex:1">New game</button>
+      <button id="overLook" style="flex:1">Look at the board</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
