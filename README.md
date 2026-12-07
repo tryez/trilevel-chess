@@ -19,10 +19,16 @@ npm run build      # produces dist/index.html — one self-contained file
 
 ## Rules in this version
 
-- 3 kings per side. With 2 or more kings left, kings are ordinary pieces that can be captured. With 1 left, normal check and checkmate rules apply.
-- Rook: 6 directions. Bishop: 4 flat diagonals + 8 corner diagonals that climb or descend. Queen: 18 directions. King: 26 neighbouring cells. Knight: 24 jumps.
-- Pawn: forward (double step from its start rank), or straight up or down. Captures forward-diagonally on its level or one level up or down.
-- Castling and en passant work within a level. Promotion happens on the far rank of any level. 50-move rule (vertical pawn steps don't reset the counter) and threefold repetition.
+- 8×8 boards with 1–8 layers (default 1). Layer 0 is the middle one, with +1, +2… above and −1, −2… below. With 2 layers they are 0 and +1.
+- Any number of kings. With 2 or more left, kings are ordinary pieces that can be captured. With 1 left, normal check and checkmate rules apply.
+- Rook: 6 directions. Bishop: the 12 diagonals that keep its square colour. Queen: all 26 directions. King: 26 neighbouring cells. Knight: 24 jumps.
+- Pawn: forward (double step from its start rank), or straight up or down. Captures forward-diagonally on its own layer, or straight forward one layer up or down.
+- Castling and en passant work within a layer. Promotion happens on the far rank of any layer. 50-move rule (vertical pawn steps don't reset the counter) and threefold repetition.
+
+## Setups
+
+- Menu → Edit setup: place, move or erase pieces, change the layer count, and fill or clear single layers.
+- Setups are saved in the browser's localStorage. "Copy setup code" gives you a short text code you can send to someone else, who loads it with "Load code".
 
 ## Adding a piece
 
@@ -30,3 +36,4 @@ npm run build      # produces dist/index.html — one self-contained file
 2. Add a case in `pseudoMoves`.
 3. Add the matching reverse check in `isAttacked`.
 4. Add a geometry in `GEOS` in `main.ts`.
+5. Add the piece to the editor palette in `main.ts`.

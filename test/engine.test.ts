@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   Game, newGame, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, WHITE, BLACK,
-  BISHOP_V, KNIGHT_V, KING_V, ROOK_V,
+  BISHOP_V, KNIGHT_V, KING_V, ROOK_V, QUEEN_V, CORNER_V,
+  standardSetup, gameFromSetup, setupFromGame, relayer, validateSetup,
+  encodeSetup, decodeSetup, levelLabel, PRESETS, Setup,
 } from '../src/engine';
 
 // With a single level, the engine must behave exactly like normal chess.
@@ -29,92 +31,145 @@ describe('piece vectors', () => {
   it('have the agreed direction counts', () => {
     expect(ROOK_V.length).toBe(6);
     expect(BISHOP_V.length).toBe(12);
+    expect(CORNER_V.length).toBe(8);
+    expect(QUEEN_V.length).toBe(26);
     expect(KNIGHT_V.length).toBe(24);
     expect(KING_V.length).toBe(26);
     expect(new Set(KNIGHT_V.map(String)).size).toBe(24);
   });
+  it('bishop rays all keep the square colour', () => {
+    for (const [x, y, z] of BISHOP_V) expect(Math.abs(x + y + z) % 2).toBe(0);
+  });
 });
 
-describe('3D game', () => {
-  it('starting position: 3 kings each, sensible move count', () => {
-    const g = newGame();
-    expect(g.kings[WHITE].length).toBe(3);
-    expect(g.kings[BLACK].length).toBe(3);
-    // per level: 16 pawn forward moves + 4 knight in-level; plus vertical moves
-    const moves = g.legalMoves();
-    expect(moves.length).toBeGreaterThan(60);
-    expect(g.status().kind).toBe('playing');
-    expect(g.perft(2)).toBeGreaterThan(0);
-  });
+const empty = (L = 7) => {
+  const g = new Game({ W: 8, H: 8, L });
+  return g;
+};
+const targetsOf = (g: Game, x: number, y: number, z: number) =>
+  g.legalMoves(g.turn, g.idx(x, y, z)).map(m => [g.X[m.to], g.Y[m.to], g.Z[m.to]].join(','));
 
-  it('lone rook moves on an empty 8x8x7 board', () => {
-    const g = new Game({ W: 8, H: 8, L: 7 });
+describe('3D movement', () => {
+  it('rook: 6 lines', () => {
+    const g = empty();
     g.put(0, 0, 0, KING, WHITE); g.put(7, 7, 6, KING, BLACK);
     g.put(3, 3, 3, ROOK, WHITE);
-    expect(g.legalMoves(WHITE, g.idx(3, 3, 3)).length).toBe(7 + 7 + 6);
+    expect(targetsOf(g, 3, 3, 3).length).toBe(7 + 7 + 6);
   });
 
-  it('bishop from centre uses 12 rays', () => {
-    const g = new Game({ W: 8, H: 8, L: 7 });
+  it('bishop stays on its colour and uses all 12 same-colour diagonals', () => {
+    const g = empty();
     g.put(0, 7, 0, KING, WHITE); g.put(7, 0, 6, KING, BLACK);
     g.put(3, 3, 3, BISHOP, WHITE);
-    const ms = g.legalMoves(WHITE, g.idx(3, 3, 3));
-    // flat diagonals from d4: 3+3+3+4=13; climbing ones limited by z (3 up, 3 down)
-    const tos = new Set(ms.map(m => g.Z[m.to]));
-    expect(tos.has(0) && tos.has(6)).toBe(true);
-    expect(ms.every(m => g.X[m.to] !== 3 && g.Y[m.to] !== 3)).toBe(true);
+    const t = targetsOf(g, 3, 3, 3).map(s => s.split(',').map(Number));
+    expect(t.every(([x, y, z]) => (x + y + z) % 2 === (3 + 3 + 3) % 2)).toBe(true);
+    expect(t.some(([x, y, z]) => x === 3 && y === 4 && z === 4)).toBe(true); // (0,+1,+1)
+    expect(t.some(([x, y, z]) => x === 4 && y === 3 && z === 2)).toBe(true); // (+1,0,-1)
+    expect(t.some(([x, y, z]) => x === 4 && y === 4 && z === 4)).toBe(false); // corner: not allowed
   });
 
-  it('knight from the middle level reaches the outer levels exactly', () => {
-    const g = newGame();
-    const ms = g.legalMoves(WHITE, g.idx(1, 0, 4)); // knight on top army level
-    expect(ms.some(m => g.Z[m.to] === 6)).toBe(true);
-    const ms2 = g.legalMoves(WHITE, g.idx(1, 0, 2)); // bottom army level
-    expect(ms2.some(m => g.Z[m.to] === 0)).toBe(true);
+  it('queen slides in all 26 directions', () => {
+    const g = empty();
+    g.put(0, 7, 0, KING, WHITE); g.put(7, 0, 6, KING, BLACK);
+    g.put(3, 3, 3, QUEEN, WHITE);
+    const t = new Set(targetsOf(g, 3, 3, 3));
+    for (const [dx, dy, dz] of KING_V) expect(t.has([3 + dx, 3 + dy, 3 + dz].join(','))).toBe(true);
+    expect(t.has('6,6,6')).toBe(true); // long corner ray
   });
 
-  it('pawns can step straight up and down', () => {
-    const g = newGame();
-    const ms = g.legalMoves(WHITE, g.idx(0, 1, 4));
-    expect(ms.some(m => g.Z[m.to] === 5 && g.Y[m.to] === 1)).toBe(true);
+  it('pawn: moves forward or straight up/down; captures flat-diagonal or forward up/down only', () => {
+    const g = empty(3);
+    g.put(0, 0, 0, KING, WHITE); g.put(7, 7, 2, KING, BLACK);
+    g.put(3, 3, 1, PAWN, WHITE);
+    // enemies on every forward neighbour
+    for (const [dx, dz] of [[-1, 0], [1, 0], [0, 1], [0, -1], [1, 1], [-1, -1]]) g.put(3 + dx, 4, 1 + dz, KNIGHT, BLACK);
+    const t = new Set(targetsOf(g, 3, 3, 1));
+    expect(t).toEqual(new Set(['3,4,1', '2,4,1', '4,4,1', '3,4,2', '3,4,0', '3,3,2', '3,3,0']));
   });
 
-  it('with several kings a king can be captured and moved into attack', () => {
-    const g = new Game({ W: 8, H: 8, L: 7 });
+  it('pawn attacks are detected the same way', () => {
+    const g = empty(3);
+    g.put(3, 3, 1, PAWN, WHITE);
+    expect(g.isAttacked(g.idx(3, 4, 2), WHITE)).toBe(true);
+    expect(g.isAttacked(g.idx(4, 4, 1), WHITE)).toBe(true);
+    expect(g.isAttacked(g.idx(4, 4, 2), WHITE)).toBe(false);
+    expect(g.isAttacked(g.idx(3, 4, 1), WHITE)).toBe(false);
+  });
+
+  it('knight from layer 0 reaches 2 layers up and down', () => {
+    const g = gameFromSetup(standardSetup(5));
+    const t = targetsOf(g, 1, 0, 2).map(s => +s.split(',')[2]);
+    expect(t).toContain(0); expect(t).toContain(4);
+  });
+});
+
+describe('kings', () => {
+  it('with several kings a king can be captured; the last one obeys check', () => {
+    const g = empty();
     g.put(4, 0, 2, KING, WHITE); g.put(4, 0, 3, KING, WHITE);
     g.put(0, 7, 3, KING, BLACK);
     g.put(4, 5, 2, ROOK, BLACK);
+    g.markStart();
     g.turn = BLACK;
     const cap = g.legalMoves().find(m => m.to === g.idx(4, 0, 2));
     expect(cap).toBeTruthy();
     g.play(cap!);
     expect(g.kings[WHITE].length).toBe(1);
-    // the last white king is now in check from the rook? (rook on e1C, king on e1D: adjacent vertically)
     expect(g.inCheck(WHITE)).toBe(true);
     g.undo();
     expect(g.kings[WHITE].length).toBe(2);
   });
 
-  it('last king gets checkmated', () => {
-    const g = new Game({ W: 8, H: 8, L: 1 });
-    // back-rank mate in a single level
+  it('last king gets checkmated (back rank, 1 layer)', () => {
+    const g = empty(1);
     g.put(6, 0, 0, KING, WHITE); g.put(5, 1, 0, PAWN, WHITE); g.put(6, 1, 0, PAWN, WHITE); g.put(7, 1, 0, PAWN, WHITE);
     g.put(0, 7, 0, ROOK, BLACK); g.put(4, 7, 0, KING, BLACK);
+    g.markStart();
     g.turn = BLACK;
-    const m = g.legalMoves().find(m => m.to === g.idx(0, 0, 0))!;
-    g.play(m);
+    g.play(g.legalMoves().find(m => m.to === g.idx(0, 0, 0))!);
     expect(g.status()).toEqual({ kind: 'checkmate', winner: BLACK });
   });
+});
 
-  it('a 3D back-rank mate needs the levels above and below covered too', () => {
-    const g = new Game({ W: 8, H: 8, L: 7 });
-    g.put(6, 0, 3, KING, WHITE);
-    for (const x of [5, 6, 7]) g.put(x, 1, 3, PAWN, WHITE);
-    g.put(0, 7, 3, ROOK, BLACK); g.put(0, 7, 6, KING, BLACK);
-    g.turn = BLACK;
-    g.play(g.legalMoves().find(m => m.to === g.idx(0, 0, 3))!);
-    expect(g.inCheck(WHITE)).toBe(true);
-    expect(g.status().kind).toBe('playing'); // king escapes up or down
-    void QUEEN; void KNIGHT;
+describe('setups', () => {
+  it('layer labels: 0 in the middle, 0/+1 for two layers', () => {
+    expect([0, 1, 2].map(z => levelLabel(z, 3))).toEqual(['-1', '0', '+1']);
+    expect([0, 1].map(z => levelLabel(z, 2))).toEqual(['0', '+1']);
+    expect([0].map(z => levelLabel(z, 1))).toEqual(['0']);
+    expect([0, 7].map(z => levelLabel(z, 8))).toEqual(['-3', '+4']);
+  });
+
+  it('default game is one layer of normal chess', () => {
+    const g = newGame();
+    expect(g.cfg.L).toBe(1);
+    expect(g.perft(3)).toBe(8902);
+  });
+
+  it('relayer keeps pieces on layer 0 and drops pieces on removed layers', () => {
+    const tri = PRESETS[2].setup;
+    const { setup, dropped } = relayer(tri, 1);
+    expect(dropped).toBe(64);
+    expect(setup.pieces.length).toBe(32);
+    expect(setup.pieces.every(p => p[2] === 0)).toBe(true);
+    const grown = relayer(standardSetup(1), 4).setup;
+    expect(grown.pieces.every(p => levelLabel(p[2], 4) === '0')).toBe(true);
+  });
+
+  it('round-trips through the game and the share code', () => {
+    const s = PRESETS[2].setup;
+    const back = setupFromGame(gameFromSetup(s));
+    expect(back.pieces.length).toBe(s.pieces.length);
+    const code = encodeSetup(s);
+    expect(decodeSetup(code)).toEqual(s);
+    expect(decodeSetup('garbage')).toBeNull();
+  });
+
+  it('validation catches missing kings and pawns on the promotion rank', () => {
+    const noBlackKing: Setup = { layers: 1, pieces: [[4, 0, 0, KING, WHITE]] };
+    expect(validateSetup(noBlackKing)).toContain('Black needs at least one king.');
+    const pawn: Setup = { layers: 1, pieces: [[4, 0, 0, KING, WHITE], [4, 7, 0, KING, BLACK], [0, 7, 0, PAWN, WHITE]] };
+    expect(validateSetup(pawn).length).toBe(1);
+    const fine: Setup = { layers: 2, pieces: [[4, 0, 0, KING, WHITE], [4, 0, 1, KING, WHITE], [4, 7, 0, KING, BLACK]] };
+    expect(validateSetup(fine)).toEqual([]);
   });
 });

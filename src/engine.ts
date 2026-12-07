@@ -56,28 +56,33 @@ export type Status =
 type V3 = [number, number, number];
 
 export const ROOK_V: V3[] = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]];
-// Bishop: 4 flat diagonals + 8 "corner" diagonals that also climb/descend.
-export const BISHOP_V: V3[] = [];
-for (const dx of [-1, 1]) for (const dy of [-1, 1]) for (const dz of [-1, 0, 1]) BISHOP_V.push([dx, dy, dz]);
 // King: any of the 26 neighbouring cells.
 export const KING_V: V3[] = [];
 for (const dx of [-1,0,1]) for (const dy of [-1,0,1]) for (const dz of [-1,0,1])
   if (dx || dy || dz) KING_V.push([dx, dy, dz]);
+const nonZero = (v: V3) => v.filter(c => c !== 0).length;
+// Bishop: the 12 diagonals with exactly two non-zero components. These keep the
+// square colour ((x+y+z) % 2): 4 flat ones + (0,±1,±1) + (±1,0,±1).
+export const BISHOP_V: V3[] = KING_V.filter(v => nonZero(v) === 2);
+// Corner diagonals (±1,±1,±1): only the queen (and king, one step) uses these.
+export const CORNER_V: V3[] = KING_V.filter(v => nonZero(v) === 3);
+// Queen: slides in all 26 directions.
+export const QUEEN_V: V3[] = KING_V;
 // Knight: every permutation of (±2, ±1, 0) → 24 jumps.
 export const KNIGHT_V: V3[] = [];
 for (const a of [-2, 2]) for (const b of [-1, 1]) {
   KNIGHT_V.push([a,b,0],[b,a,0],[a,0,b],[b,0,a],[0,a,b],[0,b,a]);
 }
-// King offsets that are NOT covered by rook or bishop rays (edge diagonals like (1,0,1)).
-const KING_ONLY_V: V3[] = KING_V.filter(([x, y, z]) => {
-  const n = (x ? 1 : 0) + (y ? 1 : 0) + (z ? 1 : 0);
-  const isRook = n === 1;
-  const isBishop = x !== 0 && y !== 0; // matches BISHOP_V
-  return !isRook && !isBishop;
-});
-
-export const LEVEL_NAMES = 'ABCDEFGHIJ';
 export const FILE_NAMES = 'abcdefghij';
+export const MAX_LAYERS = 8;
+
+/** Index of the layer labelled 0: the middle one (lower-middle for even counts). */
+export const zeroIndex = (L: number) => Math.floor((L - 1) / 2);
+/** Human label of layer index z: "0", "+1", "-1", ... */
+export function levelLabel(z: number, L: number) {
+  const n = z - zeroIndex(L);
+  return n > 0 ? '+' + n : String(n);
+}
 
 export class Game {
   readonly cfg: Config;
@@ -98,7 +103,7 @@ export class Game {
   private repKeys: string[] = [];
 
   readonly dRook: number[]; readonly dBishop: number[]; readonly dKing: number[];
-  readonly dKnight: number[]; readonly dKingOnly: number[];
+  readonly dKnight: number[]; readonly dCorner: number[];
 
   constructor(cfg: Config) {
     this.cfg = cfg;
@@ -121,7 +126,7 @@ export class Game {
     this.dBishop = BISHOP_V.map(off);
     this.dKing = KING_V.map(off);
     this.dKnight = KNIGHT_V.map(off);
-    this.dKingOnly = KING_ONLY_V.map(off);
+    this.dCorner = CORNER_V.map(off);
   }
 
   idx(x: number, y: number, z: number) {
@@ -213,20 +218,26 @@ export class Game {
         if (t === BISHOP || t === QUEEN || (first && t === KING)) return true;
       }
     }
-    // remaining king neighbours
-    for (const d of this.dKingOnly) {
-      const p = b[sq + d];
-      if (p !== OFF && p !== EMPTY && (p & BLACK_BIT) === cbit && (p & TYPE_MASK) === KING) return true;
+    // corner rays (±1,±1,±1): queen only, or king one step away
+    for (const d of this.dCorner) {
+      let i = sq + d, first = true;
+      while (b[i] === EMPTY) { i += d; first = false; }
+      const p = b[i];
+      if (p !== OFF && (p & BLACK_BIT) === cbit) {
+        const t = p & TYPE_MASK;
+        if (t === QUEEN || (first && t === KING)) return true;
+      }
     }
     // knights
     for (const d of this.dKnight) {
       const p = b[sq + d];
       if (p !== OFF && p !== EMPTY && (p & BLACK_BIT) === cbit && (p & TYPE_MASK) === KNIGHT) return true;
     }
-    // pawns: a pawn of `by` attacks forward (fwd) ±1 file, level -1/0/+1
+    // pawns: a pawn of `by` attacks forward ±1 file on its own layer,
+    // or straight forward one layer up/down
     const back = by === WHITE ? -this.PW : this.PW;
-    for (const dx of [-1, 1]) for (const dz of [-this.PA, 0, this.PA]) {
-      const p = b[sq + back + dx + dz];
+    for (const d of [1, -1, this.PA, -this.PA]) {
+      const p = b[sq + back + d];
       if (p !== OFF && p !== EMPTY && (p & BLACK_BIT) === cbit && (p & TYPE_MASK) === PAWN) return true;
     }
     return false;
@@ -288,8 +299,9 @@ export class Game {
           }
           // straight up / down without advancing
           for (const dz of [this.PA, -this.PA]) if (b[s + dz] === EMPTY) add(s, s + dz);
-          for (const dx of [-1, 1]) for (const dz of [-this.PA, 0, this.PA]) {
-            const t = s + fwd + dx + dz;
+          // captures: forward-diagonal on its own layer, or straight forward one layer up/down
+          for (const d of [1, -1, this.PA, -this.PA]) {
+            const t = s + fwd + d;
             const q = b[t];
             if (q !== OFF && q !== EMPTY && (q & BLACK_BIT) !== cbit) pawnTo(s, t, true);
             else if (t === this.ep && q === EMPTY) add(s, t, FLAG_EP, true);
@@ -299,7 +311,7 @@ export class Game {
         case KNIGHT: step(s, this.dKnight); break;
         case BISHOP: slide(s, this.dBishop); break;
         case ROOK: slide(s, this.dRook); break;
-        case QUEEN: slide(s, this.dRook); slide(s, this.dBishop); break;
+        case QUEEN: slide(s, this.dRook); slide(s, this.dBishop); slide(s, this.dCorner); break;
         case KING: {
           step(s, this.dKing);
           this.castlingMoves(s, c, add);
@@ -431,6 +443,7 @@ export class Game {
   }
 
   status(): Status {
+    if (!this.kings[this.turn].length) return { kind: 'checkmate', winner: (this.turn ^ 1) as Color };
     const moves = this.legalMoves();
     if (moves.length === 0) {
       if (this.inCheck()) return { kind: 'checkmate', winner: (this.turn ^ 1) as Color };
@@ -442,19 +455,31 @@ export class Game {
     return { kind: 'playing' };
   }
 
+  levelLabel(z: number) { return levelLabel(z, this.cfg.L); }
+
+  /** e.g. "e4" on a single layer, "e4(+1)" with several layers. */
   squareName(i: number) {
-    return FILE_NAMES[this.X[i]] + (this.Y[i] + 1) + LEVEL_NAMES[this.Z[i]];
+    const sq = FILE_NAMES[this.X[i]] + (this.Y[i] + 1);
+    return this.cfg.L > 1 ? `${sq}(${this.levelLabel(this.Z[i])})` : sq;
   }
 
-  /** Human-readable move, e.g. "Nb1C-c3D", "e7Dxd8E=Q", "O-O (D)". Call before playing it. */
+  /** Human-readable move, e.g. "Nb1(0)-c3(+1)", "e7xd8=Q". Call before playing it. */
   moveText(m: Move): string {
     const p = this.board[m.from];
-    if (m.flags & FLAG_CASTLE) return (m.to > m.from ? 'O-O' : 'O-O-O') + ' (' + LEVEL_NAMES[this.Z[m.from]] + ')';
+    if (m.flags & FLAG_CASTLE) {
+      const side = m.to > m.from ? 'O-O' : 'O-O-O';
+      return this.cfg.L > 1 ? `${side} (${this.levelLabel(this.Z[m.from])})` : side;
+    }
     const letter = ' PNBRQK'[typeOf(p)].replace('P', '');
     let s = letter + this.squareName(m.from) + (m.capture ? 'x' : '-') + this.squareName(m.to);
     if (m.promo) s += '=' + ' PNBRQK'[m.promo];
     if (m.flags & FLAG_EP) s += ' e.p.';
     return s;
+  }
+
+  /** Call after placing pieces by hand so repetition counting starts here. */
+  markStart() {
+    this.undos = []; this.history = []; this.repKeys = [this.positionKey()];
   }
 
   perft(depth: number): number {
@@ -467,12 +492,116 @@ export class Game {
   }
 }
 
-/** The game mode: 8×8 boards, 7 levels, armies on levels 2–4 (C, D, E). */
-export const GAME_CONFIG: Config = { W: 8, H: 8, L: 7 };
-export const START_LEVELS = [2, 3, 4];
+// ==================================================================== setups
+
+export const BOARD_W = 8, BOARD_H = 8;
+
+/** A starting position: layer count plus pieces as [x, y, z, type, color], z = layer index from the bottom. */
+export interface Setup {
+  layers: number;
+  pieces: [number, number, number, number, Color][];
+}
+
+const BACK_RANK = [ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK];
+
+/** Pieces of a full standard army on layer index z. */
+export function armyOn(z: number): Setup['pieces'] {
+  const out: Setup['pieces'] = [];
+  for (let x = 0; x < 8; x++) {
+    out.push([x, 0, z, BACK_RANK[x], WHITE], [x, 1, z, PAWN, WHITE],
+             [x, 6, z, PAWN, BLACK], [x, 7, z, BACK_RANK[x], BLACK]);
+  }
+  return out;
+}
+
+/** Standard army on the given layer labels (0 = middle layer). */
+export function standardSetup(layers = 1, armyLabels: number[] = [0]): Setup {
+  const z0 = zeroIndex(layers);
+  return { layers, pieces: armyLabels.flatMap(l => armyOn(z0 + l)) };
+}
+
+export const PRESETS: { name: string; setup: Setup }[] = [
+  { name: 'Standard (1 layer)', setup: standardSetup(1) },
+  { name: 'Twin boards (2 layers)', setup: standardSetup(2, [0, 1]) },
+  { name: 'Tri-level classic (7 layers)', setup: standardSetup(7, [-1, 0, 1]) },
+];
+
+export function gameFromSetup(s: Setup): Game {
+  const g = new Game({ W: BOARD_W, H: BOARD_H, L: s.layers });
+  g.clear();
+  for (const [x, y, z, t, c] of s.pieces) g.put(x, y, z, t, c);
+  g.markStart();
+  return g;
+}
+
+export function setupFromGame(g: Game): Setup {
+  const pieces: Setup['pieces'] = [];
+  for (const i of g.cells) {
+    const p = g.board[i];
+    if (isPiece(p)) pieces.push([g.X[i], g.Y[i], g.Z[i], typeOf(p), colorOf(p)]);
+  }
+  return { layers: g.cfg.L, pieces };
+}
+
+/** Change the layer count, keeping every piece on the same layer label. */
+export function relayer(s: Setup, layers: number): { setup: Setup; dropped: number } {
+  const shift = zeroIndex(layers) - zeroIndex(s.layers);
+  const pieces = s.pieces
+    .map(([x, y, z, t, c]) => [x, y, z + shift, t, c] as Setup['pieces'][number])
+    .filter(p => p[2] >= 0 && p[2] < layers);
+  return { setup: { layers, pieces }, dropped: s.pieces.length - pieces.length };
+}
+
+/** Problems that stop a setup from being played (empty list = fine). */
+export function validateSetup(s: Setup): string[] {
+  const errs: string[] = [];
+  const kings = [0, 0];
+  for (const [, y, , t, c] of s.pieces) {
+    if (t === KING) kings[c]++;
+    if (t === PAWN && y === (c === WHITE ? BOARD_H - 1 : 0)) {
+      errs.push(`A ${c === WHITE ? 'white' : 'black'} pawn is standing on its promotion rank.`);
+      break;
+    }
+  }
+  if (!kings[WHITE]) errs.push('White needs at least one king.');
+  if (!kings[BLACK]) errs.push('Black needs at least one king.');
+  if (!errs.length && kings[BLACK] === 1) {
+    const g = gameFromSetup(s);
+    if (g.isAttacked(g.kings[BLACK][0], WHITE)) errs.push("Black's only king is already attacked, but it's White's move.");
+  }
+  return errs;
+}
+
+const isSetupLike = (v: unknown): v is Setup => {
+  const s = v as Setup;
+  return !!s && Number.isInteger(s.layers) && s.layers >= 1 && s.layers <= MAX_LAYERS && Array.isArray(s.pieces) &&
+    s.pieces.every(p => Array.isArray(p) && p.length === 5 &&
+      p[0] >= 0 && p[0] < BOARD_W && p[1] >= 0 && p[1] < BOARD_H && p[2] >= 0 && p[2] < s.layers &&
+      p[3] >= PAWN && p[3] <= KING && (p[4] === 0 || p[4] === 1));
+};
+
+/** Compact shareable text code for a setup. */
+export function encodeSetup(s: Setup): string {
+  // one char per piece field keeps the code short: layers, then 5 digits per piece
+  return 'T1.' + s.layers + '.' + s.pieces.map(p => p.join('')).join('');
+}
+
+export function decodeSetup(code: string): Setup | null {
+  const m = /^T1\.(\d)\.(\d*)$/.exec(code.trim());
+  if (!m || m[2].length % 5) return null;
+  const pieces: Setup['pieces'] = [];
+  for (let i = 0; i < m[2].length; i += 5) {
+    const d = [...m[2].slice(i, i + 5)].map(Number);
+    pieces.push([d[0], d[1], d[2], d[3], d[4] as Color]);
+  }
+  const s = { layers: +m[1], pieces };
+  return isSetupLike(s) ? s : null;
+}
+
+export function parseSetup(v: unknown): Setup | null {
+  return isSetupLike(v) ? { layers: v.layers, pieces: v.pieces.map(p => [...p] as Setup['pieces'][number]) } : null;
+}
 
 export function newGame(): Game {
-  const g = new Game(GAME_CONFIG);
-  g.setupStandard(START_LEVELS);
-  return g;
+  return gameFromSetup(standardSetup(1));
 }

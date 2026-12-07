@@ -9,34 +9,45 @@
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
 /* VOICE: a quiet games-room at night; the board is the hero, chrome stays out of the way.
-   IDEA: a stacked acrylic tri-level chess set in a glass display case.
-   PICTURE: the full-screen 3D stack of seven glass levels with ivory and obsidian pieces.
-   COLOUR and TYPE: deep teal-black ground, sea-glass tiles, mint for moves, coral for danger; Chakra Petch + Inter.
-   LAYOUT: canvas fills the screen; status card top-left, level boards right, level chips bottom. */
-:root{color-scheme:dark;--bg:#0c1517;--panel:rgba(16,30,33,.86);--line:rgba(160,220,215,.16);--ink:#e8f3f1;--mute:#93aeab;--mint:#7ef0a0;--coral:#ff6b5a;--glass:#cfe6e2}
+   IDEA: a stacked acrylic multi-level chess set in a glass display case.
+   PICTURE: the full-screen 3D stack of glass plates or cubes with ivory and obsidian pieces.
+   COLOUR and TYPE: deep teal-black ground, sea-glass cells, green moves, orange captures, red threats; Chakra Petch + Inter.
+   LAYOUT: canvas fills the screen; status or editor card top-left, layer boards right, layer chips bottom. */
+:root{color-scheme:dark;--bg:#0c1517;--panel:rgba(16,30,33,.88);--line:rgba(160,220,215,.16);--ink:#e8f3f1;--mute:#93aeab;--mint:#7ef0a0;--coral:#ff6b5a;--orange:#ff8a4c}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif}
 canvas#scene{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
-button{font:inherit;color:inherit;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
-button:hover{background:rgba(255,255,255,.12)}
-button:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
-h1,h2{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-height:1.05}
+button,select,input[type=text]{font:inherit;color:inherit;background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 12px}
+button{cursor:pointer}
+button:hover:not(:disabled){background:rgba(255,255,255,.12)}
+button:disabled{opacity:.4;cursor:default}
+select option{background:#14272a}
+input[type=text]{font-size:16px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+button.primary{background:var(--mint);color:#0c1517;border-color:var(--mint);font-weight:600}
+button.primary:hover{background:#a5f6c0}
+h1,h2,h3{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-height:1.05}
+[hidden]{display:none!important}
 
 #hud{position:fixed;top:14px;left:14px;width:min(330px,calc(100vw - 28px));padding:14px 16px;z-index:2}
-#hud h1{font-size:20px;letter-spacing:.01em}
+#hud h1{font-size:20px}
 .turn{display:flex;align-items:center;gap:10px;margin-top:10px;font-size:17px;font-weight:600}
 .sw{width:18px;height:18px;border-radius:50%;border:2px solid #9bb}
 .sw.w{background:#f4efe4}.sw.b{background:#15191b}
-.kings{display:flex;gap:14px;margin-top:6px;color:var(--mute);font-size:14px}
+.kings{display:flex;gap:14px;flex-wrap:wrap;margin-top:6px;color:var(--mute);font-size:14px}
 .kings b{color:var(--ink);font-weight:600}
 .last{font-size:11px;padding:1px 6px;border-radius:6px;background:var(--coral);color:#1a0b08;font-weight:700;margin-left:4px}
 #msg{margin-top:8px;font-size:14px;color:var(--mute);min-height:20px}
 #msg.warn{color:var(--coral);font-weight:600}
 #lastmove{margin-top:2px;font-size:13px;color:var(--mute);font-variant-numeric:tabular-nums}
+.legend{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--mute)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
 
 #topbtns{position:fixed;top:14px;right:14px;display:flex;gap:8px;z-index:3}
-#topbtns button{background:var(--panel);backdrop-filter:blur(10px);min-width:44px;min-height:44px}
+#topbtns button{background:var(--panel);backdrop-filter:blur(10px);min-width:44px;min-height:44px;display:flex;align-items:center;gap:6px}
+#btnThreats[aria-pressed=true]{background:var(--coral);color:#1a0b08;border-color:var(--coral)}
+#btnThreats svg{width:18px;height:18px}
 
 #levels{position:fixed;top:70px;right:14px;bottom:76px;width:174px;padding:10px;overflow-y:auto;z-index:2;display:flex;flex-direction:column;gap:10px}
 #levels.hidden{display:none}
@@ -46,32 +57,61 @@ h1,h2{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-height
 .lvh b{color:var(--ink);font-family:'Chakra Petch';font-size:14px}
 .grid{display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;border-radius:4px;overflow:hidden}
 .c{position:relative;display:flex;align-items:center;justify-content:center;font-size:13px;line-height:1;cursor:pointer;user-select:none}
-.c.l{background:#cfe0dc}.c.d{background:#6f958f}
-.air .c.l{background:#aec4d3}.air .c.d{background:#577590}
+.c.l{background:var(--cl,#cfe0dc)}.c.d{background:var(--cd,#6f958f)}
 .c.pw{color:#fff;text-shadow:0 0 2px #000,0 0 1px #000}
 .c.pb{color:#111;text-shadow:0 0 2px #fff}
-.c.last{box-shadow:inset 0 0 0 2px #e2ec7a}
-.c.sel{box-shadow:inset 0 0 0 2px #5ec8ff}
-.c.tgt::after{content:'';position:absolute;width:6px;height:6px;border-radius:50%;background:#1d8f4c;box-shadow:0 0 0 1px #c8ffd9}
-.c.cap{box-shadow:inset 0 0 0 2px var(--coral)}
+.c.lastm{background:#dfe98a}
+.c.thr{background:#f19a9a}
+.c.mv{background:#6fe39a}
+.c.risky{background:#f5b942}
+.c.cap{background:var(--orange)}
+.c.sel{background:#5ec8ff}
 .c.warn{background:var(--coral)!important}
 
 #focusbar{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:4px;padding:6px;z-index:2;max-width:calc(100vw - 28px);overflow-x:auto}
-#focusbar button{min-width:44px;min-height:44px;padding:0 10px;border-color:transparent;background:transparent;font-family:'Chakra Petch';font-weight:700}
-#focusbar button.army{color:#fff}
-#focusbar button:not(.army){color:var(--mute)}
+#focusbar button{min-width:44px;min-height:44px;padding:0 10px;border-color:transparent;background:transparent;font-family:'Chakra Petch';font-weight:700;font-variant-numeric:tabular-nums}
 #focusbar button.on{background:var(--mint);color:#0c1517}
+
+#editor{position:fixed;top:14px;left:14px;width:min(320px,calc(100vw - 28px));max-height:calc(100vh - 100px);overflow-y:auto;padding:14px 16px;z-index:3;display:flex;flex-direction:column;gap:10px}
+.edhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 8px}
+.edhead h2{font-size:20px;white-space:nowrap}
+.small{font-size:13px;color:var(--mute);margin:0}
+.seg{display:flex;gap:4px;padding:3px;border:1px solid var(--line);border-radius:12px}
+.seg button{flex:1;border-color:transparent;background:transparent;min-height:36px}
+.seg button.on{background:var(--mint);color:#0c1517;font-weight:600}
+.palette{display:grid;grid-template-columns:repeat(6,1fr);gap:4px}
+.palette button{min-height:46px;padding:0;font-size:24px;line-height:1;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative}
+.palette button.pw{color:#fff;text-shadow:0 0 2px #000}
+.palette button.pb{color:#111;text-shadow:0 0 2px #fff,0 0 1px #fff;background:rgba(255,255,255,.22)}
+.palette button.on{outline:2px solid var(--mint);outline-offset:1px}
+.palette button small{position:absolute;right:3px;bottom:2px;font-size:11px;color:var(--mute);text-shadow:none;font-family:Inter}
+.palette button.pb small{color:#1b2b2d}
+.erow{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.erow>*{flex:1}
+.erow .lbl{flex:none;font-size:14px;color:var(--mute);min-width:56px}
+.stepper{display:flex;align-items:center;gap:6px;flex:none}
+.stepper button{min-width:40px;padding:0;font-size:18px}
+.stepper output{min-width:24px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+.pal{display:flex;align-items:center;gap:10px;flex:0 1 210px}
+.pal input[type=color]{width:44px;height:36px;padding:2px;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer;flex:none}
+.pal input[type=range]{flex:1;accent-color:var(--mint)}
+.err{color:var(--coral);font-size:13px;margin:0;font-weight:600}
 
 .overlay{position:fixed;inset:0;background:rgba(5,10,11,.55);display:none;align-items:center;justify-content:center;z-index:10;padding:16px}
 .overlay.open{display:flex}
-.modal{width:min(420px,100%);max-height:calc(100vh - 32px);overflow-y:auto;padding:20px}
+.modal{width:min(440px,100%);max-height:calc(100vh - 32px);overflow-y:auto;padding:20px}
 .modal h2{font-size:24px;margin-bottom:14px}
+.modal h3{font-size:15px;margin:16px 0 8px;color:var(--mute);font-family:Inter;font-weight:600}
 .modal .col{display:flex;flex-direction:column;gap:8px}
 .modal .row{display:flex;gap:8px;flex-wrap:wrap}
-.modal .row button{flex:1}
-.modal label{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:14px;color:var(--mute);margin-top:6px}
+.modal .row>*{flex:1}
+.modal label.opt{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:14px;color:var(--mute);min-height:36px}
 .modal input[type=range]{flex:1;accent-color:var(--mint)}
-#confirmNew.armed{background:var(--coral);color:#1a0b08;border-color:var(--coral)}
+.modal input[type=checkbox]{width:20px;height:20px;accent-color:var(--mint)}
+.confirm{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px;border:1px solid var(--coral);border-radius:10px;font-size:14px}
+.confirm span{flex:1 1 100%}
+.confirm button{flex:1}
+button.armed{background:var(--coral);color:#1a0b08;border-color:var(--coral)}
 details{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
 summary{cursor:pointer;font-weight:600}
 details ul{padding-left:18px;margin:8px 0;color:var(--mute);font-size:14px}
@@ -83,16 +123,22 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
 .promo button span{font-size:12px;margin-top:4px;color:var(--mute)}
 #overText{color:var(--mute);margin:0 0 14px}
 #hint{position:fixed;left:14px;bottom:18px;font-size:13px;color:var(--mute);z-index:1;pointer-events:none}
+#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);padding:10px 16px;z-index:20;font-size:14px;pointer-events:none;opacity:0;transition:opacity .2s}
+#toast.show{opacity:1}
 
 @media(max-width:700px){
   #levels{top:auto;bottom:76px;left:14px;right:14px;width:auto;height:150px;flex-direction:row;overflow-x:auto;overflow-y:hidden}
   .lv{flex:none;width:112px}
   #hint{display:none}
+  #hud{padding:10px 12px;width:min(230px,calc(100vw - 170px))}
+  #hud h1{font-size:16px}
+  .legend{display:none}
+  #btnThreats span{display:none}
   #focusbar{gap:0;padding:4px}
   #focusbar button{min-width:38px;padding:0 6px}
-  #hud{padding:10px 12px;width:min(250px,calc(100vw - 130px))}
-  #hud h1{font-size:16px}
+  #editor{max-height:52vh;width:calc(100vw - 28px);top:auto;bottom:76px}
 }
+@media(prefers-reduced-motion:reduce){#toast{transition:none}}
 </style>
 </head>
 <body>
@@ -104,16 +150,62 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
   <div class="kings"><span id="kingsW"></span><span id="kingsB"></span></div>
   <div id="msg"></div>
   <div id="lastmove"></div>
+  <div class="legend" id="legend">
+    <span><i style="background:#4ade80"></i>move</span>
+    <span><i style="background:#ff8a4c"></i>capture</span>
+    <span id="lgRisky" hidden><i style="background:#f5b942"></i>move into attack</span>
+    <span id="lgThreat" hidden><i style="background:#ff4d6a"></i>enemy attacks</span>
+  </div>
+</section>
+
+<section id="editor" class="card" hidden aria-label="Setup editor">
+  <div class="edhead"><h2>Edit setup</h2><span class="small" id="edCount"></span></div>
+  <div class="seg" id="edTools">
+    <button data-tool="move">Move</button>
+    <button data-tool="erase">Erase</button>
+  </div>
+  <div class="palette" id="palette" aria-label="Pieces to place"></div>
+  <p class="small" id="edHint"></p>
+  <div class="erow">
+    <span class="lbl">Layers</span>
+    <div class="stepper"><button id="edLayersMinus" aria-label="Fewer layers">−</button><output id="edLayers">1</output><button id="edLayersPlus" aria-label="More layers">+</button></div>
+  </div>
+  <div class="erow">
+    <span class="lbl">On</span>
+    <select id="edLayer" aria-label="Layer to change"></select>
+  </div>
+  <div class="erow">
+    <button id="edArmy">Put standard army</button>
+    <button id="edClearLayer">Clear layer</button>
+  </div>
+  <div class="erow">
+    <button id="edClearAll">Clear board</button>
+    <button id="edReset">Standard setup</button>
+  </div>
+  <div class="erow">
+    <input type="text" id="edName" placeholder="Setup name" aria-label="Setup name" maxlength="40">
+    <button id="edSave" style="flex:none">Save</button>
+  </div>
+  <p class="err" id="edErr"></p>
+  <div class="erow">
+    <button id="edCancel">Cancel</button>
+    <button id="edStart" class="primary">Start game</button>
+  </div>
 </section>
 
 <div id="topbtns">
-  <button id="btnLevels" title="Toggle level boards (L)" aria-label="Toggle level boards">▤</button>
+  <button id="btnThreats" aria-pressed="false" title="Show squares the enemy attacks (T)">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+    <span>Threats</span>
+  </button>
+  <button id="btnLevels" title="Toggle layer boards (L)" aria-label="Toggle layer boards">▤</button>
   <button id="btnMenu" title="Menu (Esc)" aria-label="Open menu">☰</button>
 </div>
 
-<aside id="levels" class="card" aria-label="Level boards"></aside>
-<nav id="focusbar" class="card" aria-label="Focus level"></nav>
-<div id="hint">Drag to rotate · scroll to zoom · right-drag to pan · <kbd>0</kbd>–<kbd>7</kbd> focus level</div>
+<aside id="levels" class="card" aria-label="Layer boards"></aside>
+<nav id="focusbar" class="card" aria-label="Focus layer"></nav>
+<div id="hint">Drag to rotate · scroll to zoom · right-drag to pan</div>
+<div id="toast" class="card" role="status"></div>
 
 <div id="menu" class="overlay" role="dialog" aria-modal="true" aria-labelledby="menuTitle">
   <div class="modal card">
@@ -124,10 +216,61 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
         <button id="confirmNew">New game</button>
         <button id="mUndo">Undo move</button>
       </div>
-      <button id="mCam">Reset camera</button>
-      <label>Level spacing <input id="spacing" type="range" min="1.4" max="4" step="0.1" value="2.4"></label>
-      <label>Level boards panel <input id="showLevels" type="checkbox" checked></label>
     </div>
+
+    <h3>Game setup</h3>
+    <div class="col">
+      <label class="opt">Layers (1–8)
+        <span class="stepper"><button id="layersMinus" aria-label="Fewer layers">−</button><output id="layersVal">1</output><button id="layersPlus" aria-label="More layers">+</button></span>
+      </label>
+      <div class="confirm" id="layersConfirm" hidden>
+        <span id="layersConfirmText"></span>
+        <button id="layersCancel">Cancel</button>
+        <button id="layersApply" class="armed">Restart</button>
+      </div>
+      <button id="mEdit">Edit setup…</button>
+      <div class="row">
+        <select id="setupList" aria-label="Saved setups"></select>
+      </div>
+      <div class="row">
+        <button id="setupLoad">Load</button>
+        <button id="setupDelete">Delete</button>
+      </div>
+      <div class="row">
+        <input type="text" id="saveName" placeholder="Name for current setup" aria-label="Setup name" maxlength="40">
+        <button id="saveBtn" style="flex:none">Save</button>
+      </div>
+      <div class="row">
+        <input type="text" id="shareCode" placeholder="Paste a setup code" aria-label="Setup code">
+      </div>
+      <div class="row">
+        <button id="copyCode">Copy setup code</button>
+        <button id="loadCode">Load code</button>
+      </div>
+    </div>
+
+    <h3>View</h3>
+    <div class="col">
+      <div class="seg" id="viewSeg">
+        <button data-view="plates">Plates</button>
+        <button data-view="cubes">Cubes</button>
+      </div>
+      <label class="opt">Layer spacing <input id="spacing" type="range" min="1.4" max="4" step="0.05" value="2.4"></label>
+      <label class="opt">Show enemy attacks <input id="optThreats" type="checkbox"></label>
+      <label class="opt">Layer boards panel <input id="showLevels" type="checkbox" checked></label>
+      <button id="mCam">Reset camera</button>
+    </div>
+
+    <h3 id="palTitle">Colours</h3>
+    <div class="col palette-ed">
+      <label class="opt">Light squares <span class="pal"><input type="color" id="pal_light" aria-label="Light squares colour"><input type="range" id="pal_lightOp" min="0" max="1" step="0.01" aria-label="Light squares opacity"></span></label>
+      <label class="opt">Light edges <span class="pal"><input type="color" id="pal_lightEdge" aria-label="Light edges colour"><input type="range" id="pal_lightEdgeOp" min="0" max="1" step="0.01" aria-label="Light edges opacity"></span></label>
+      <label class="opt">Dark squares <span class="pal"><input type="color" id="pal_dark" aria-label="Dark squares colour"><input type="range" id="pal_darkOp" min="0" max="1" step="0.01" aria-label="Dark squares opacity"></span></label>
+      <label class="opt">Dark edges <span class="pal"><input type="color" id="pal_darkEdge" aria-label="Dark edges colour"><input type="range" id="pal_darkEdgeOp" min="0" max="1" step="0.01" aria-label="Dark edges opacity"></span></label>
+      <p class="small">Colour on the left, opacity on the right. Set a square's opacity to 0 to show only its edges. Each view keeps its own colours.</p>
+      <button id="palReset">Reset colours</button>
+    </div>
+
     <details>
       <summary>Moves</summary>
       <ol id="log"></ol>
@@ -135,14 +278,16 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
     <details>
       <summary>Rules &amp; controls</summary>
       <ul>
-        <li>8×8 board, 7 levels (A–G). Armies start on C, D and E; A, B, F, G start empty.</li>
-        <li>Each side has 3 kings. While you have 2 or more, kings are ordinary pieces: they can be captured and may move into danger.</li>
-        <li>Once you are down to your last king, normal check rules apply and checkmate ends the game.</li>
-        <li>Rook: 6 straight lines, including up and down. Bishop: 4 flat diagonals + 8 diagonals that climb or descend. Queen: both (18 lines).</li>
-        <li>Knight: any (2,1,0) jump in any orientation (24 targets). King: one step to any of the 26 neighbouring cells.</li>
-        <li>Pawn: one forward (two from its start rank), or one straight up/down. Captures diagonally forward on its level, or forward-diagonal one level up/down. Promotes on the far rank of any level.</li>
-        <li>Castling and en passant work within a level. Draws: 50 moves without a capture or forward pawn move, or threefold repetition.</li>
-        <li>Controls: drag to rotate, scroll/pinch to zoom, right-drag to pan. <kbd>0</kbd> show all, <kbd>1</kbd>–<kbd>7</kbd> focus a level, <kbd>U</kbd> undo, <kbd>L</kbd> level boards, <kbd>Esc</kbd> menu.</li>
+        <li>8×8 boards, 1–8 layers. Layer 0 is the middle one; layers above are +1, +2…, below −1, −2….</li>
+        <li>Any number of kings. While you have 2 or more, kings are ordinary pieces: they can be captured and may move into danger. With your last king, normal check rules apply and checkmate ends the game.</li>
+        <li>Rook: 6 straight lines, including up and down.</li>
+        <li>Bishop: the 12 diagonals that keep its square colour: 4 flat, plus forward/back or left/right while moving one layer up or down.</li>
+        <li>Queen: slides in all 26 directions. King: one step to any of the 26 neighbouring cells.</li>
+        <li>Knight: any (2,1,0) jump in any orientation (24 targets).</li>
+        <li>Pawn: one forward (two from its start rank), or one straight up/down. Captures diagonally forward on its own layer, or straight forward one layer up or down. Promotes on the far rank of any layer.</li>
+        <li>Castling and en passant work within a layer. Draws: 50 moves without a capture or forward pawn move, or threefold repetition.</li>
+        <li>Setups are saved in this browser only. Use “Copy setup code” to share one with a friend.</li>
+        <li>Keys: <kbd>0</kbd> all layers, <kbd>1</kbd>–<kbd>8</kbd> focus a layer (bottom to top), <kbd>T</kbd> threats, <kbd>V</kbd> plates/cubes, <kbd>U</kbd> undo, <kbd>L</kbd> layer boards, <kbd>Esc</kbd> menu. In the editor, right-click removes a piece.</li>
       </ul>
     </details>
   </div>

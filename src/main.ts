@@ -2,24 +2,40 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
-  Game, Move, newGame, typeOf, colorOf, isPiece, Color, Status,
+  Game, Move, Status, Setup, Color, typeOf, colorOf, isPiece,
   PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, WHITE, BLACK,
-  LEVEL_NAMES, FILE_NAMES, START_LEVELS, FLAG_CASTLE, FLAG_EP,
+  FILE_NAMES, FLAG_CASTLE, MAX_LAYERS, PRESETS, BOARD_W, BOARD_H,
+  standardSetup, gameFromSetup, relayer, validateSetup, encodeSetup, decodeSetup,
+  parseSetup, armyOn, levelLabel, zeroIndex,
 } from './engine';
+
+type View = 'plates' | 'cubes';
+type Tool = { kind: 'move' } | { kind: 'erase' } | { kind: 'place'; type: number; color: Color };
 
 // ------------------------------------------------------------------ state
 
-let game: Game = newGame();
+const W = BOARD_W, H = BOARD_H;
+let setup: Setup = standardSetup(1);   // starting position of the current game
+let game: Game = gameFromSetup(setup);
+let editing = false;
+let editSetup: Setup = setup;
+let edit: Game = game;                  // preview board while editing
+let tool: Tool = { kind: 'move' };
 let selected = -1;
 let targets = new Map<number, Move[]>(); // target square -> moves (several when promoting)
-let focus = -1;                          // -1 = all levels visible
-let spacing = 2.4;                       // vertical distance between levels
+let focus = -1;                          // -1 = all layers
+let view: View = 'plates';
+const spacing: Record<View, number> = { plates: 2.4, cubes: 1.25 };
+const SPACING_RANGE: Record<View, [number, number]> = { plates: [1.4, 4], cubes: [1, 3] };
+let showThreats = false;
 let over: Status | null = null;
 const log: string[] = [];
-const W = game.cfg.W, H = game.cfg.H, L = game.cfg.L;
-const MID = (L - 1) / 2;
-const isArmyLevel = (z: number) => START_LEVELS.includes(z);
+const cur = () => (editing ? edit : game);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const clone = (s: Setup): Setup => ({ layers: s.layers, pieces: s.pieces.map(p => [...p] as Setup['pieces'][number]) });
+const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const NAMES: Record<number, string> = { [PAWN]: 'pawn', [KNIGHT]: 'knight', [BISHOP]: 'bishop', [ROOK]: 'rook', [QUEEN]: 'queen', [KING]: 'king' };
+const GLYPH = ' ♟♞♝♜♛♚';
 
 // ------------------------------------------------------------------ three.js setup
 
@@ -29,21 +45,13 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#0c1517');
-scene.fog = new THREE.Fog('#0c1517', 40, 80);
+scene.fog = new THREE.Fog('#0c1517', 45, 90);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.minDistance = 5;
-controls.maxDistance = 50;
-
-function resetCamera() {
-  const k = camera.aspect < 1 ? 1.7 : 1; // portrait screens need more distance
-  camera.position.set(10 * k, 11 * k, 20 * k);
-  controls.target.set(0, -0.6, 0);
-  controls.update();
-}
-resetCamera();
+controls.minDistance = 4;
+controls.maxDistance = 55;
 
 scene.add(new THREE.HemisphereLight('#dff6ff', '#203033', 1.6));
 const sun = new THREE.DirectionalLight('#fff3e0', 2.2);
@@ -53,15 +61,21 @@ const rim = new THREE.DirectionalLight('#7fd6d0', 0.9);
 rim.position.set(-10, 4, -12);
 scene.add(rim);
 
+function resetCamera() {
+  const height = (cur().cfg.L - 1) * spacing[view];
+  let k = Math.max(0.8, (Math.max(8, height) + 8) / 22.4);
+  if (camera.aspect < 1) k *= 1.5;
+  camera.position.set(10 * k, 11 * k, 20 * k);
+  controls.target.set(0, 0, 0);
+  controls.update();
+}
 function resize() {
-  const w = innerWidth, h = innerHeight;
-  renderer.setSize(w, h, false);
-  camera.aspect = w / h;
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
 resize();
-resetCamera();
 
 // ------------------------------------------------------------------ piece geometry (simple lathe shapes)
 
@@ -98,216 +112,280 @@ for (const g of Object.values(GEOS)) g.computeVertexNormals();
 const mat = (color: string, opts: THREE.MeshStandardMaterialParameters = {}) =>
   new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.05, ...opts });
 const PIECE_MAT = {
-  normal: [mat('#f2ead8'), mat('#23282b', { roughness: 0.25, metalness: 0.2 })],
+  normal: [mat('#f2ead8'), mat('#23282b', { roughness: 0.25, metalness: 0.2, emissive: '#1d3a40', emissiveIntensity: 0.6 })],
   faded: [mat('#f2ead8', { transparent: true, opacity: 0.13, depthWrite: false }), mat('#23282b', { transparent: true, opacity: 0.13, depthWrite: false })],
   selected: [mat('#f2ead8', { emissive: '#2f7dff', emissiveIntensity: 0.55 }), mat('#23282b', { emissive: '#2f7dff', emissiveIntensity: 0.7 })],
 };
 
-// ------------------------------------------------------------------ board objects
+// ------------------------------------------------------------------ board cells
+// Every cell goes into exactly one "bucket" mesh per refresh. Buckets differ only
+// in opacity, so we get per-cell opacity with a handful of instanced draws.
+
+type Bucket = 'light' | 'dark' | 'faded' | 'soft' | 'strong';
+const BUCKETS: Bucket[] = ['light', 'dark', 'faded', 'soft', 'strong'];
+const OPACITY: Record<View, Record<Bucket, number>> = {
+  plates: { light: 0.45, dark: 0.45, faded: 0.05, soft: 0.62, strong: 0.82 },
+  cubes: { light: 0.02, dark: 0.09, faded: 0.008, soft: 0.16, strong: 0.45 },
+};
+const bucketMat = Object.fromEntries(BUCKETS.map(b => [b, new THREE.MeshStandardMaterial({
+  transparent: true, depthWrite: false, roughness: 0.2, metalness: 0,
+})])) as Record<Bucket, THREE.MeshStandardMaterial>;
+const bucketIds: Record<Bucket, number[]> = { light: [], dark: [], faded: [], soft: [], strong: [] };
+let meshes = {} as Record<Bucket, THREE.InstancedMesh>;
+const cellMatrix = new Map<number, THREE.Matrix4>();
+
+// Editable board colours, one palette per view.
+interface Palette {
+  light: string; lightOp: number; lightEdge: string; lightEdgeOp: number;
+  dark: string; darkOp: number; darkEdge: string; darkEdgeOp: number;
+}
+const DEFAULT_PALETTE: Record<View, Palette> = {
+  plates: { light: '#d6e8e4', lightOp: 0.45, lightEdge: '#9fe3da', lightEdgeOp: 0.3, dark: '#5f8f89', darkOp: 0.45, darkEdge: '#9fe3da', darkEdgeOp: 0.3 },
+  cubes: { light: '#f2f0ea', lightOp: 0.08, lightEdge: '#e8e8e8', lightEdgeOp: 0.2, dark: '#4a2c1a', darkOp: 0.3, darkEdge: '#8a6a52', darkEdgeOp: 0.2 },
+};
+const colors: Record<View, Palette> = { plates: { ...DEFAULT_PALETTE.plates }, cubes: { ...DEFAULT_PALETTE.cubes } };
+const HEX = /^#[0-9a-f]{6}$/i;
+
+const COL = {
+  last: new THREE.Color('#e2ec7a'), threat: new THREE.Color('#ff4d6a'),
+  sel: new THREE.Color('#5ec8ff'), move: new THREE.Color('#4ade80'), risky: new THREE.Color('#f5b942'),
+  cap: new THREE.Color('#ff8a4c'), warn: new THREE.Color('#ff3b3b'),
+};
 
 const root = new THREE.Group();
-scene.add(root);
-const tileGeo = new THREE.BoxGeometry(0.96, 0.04, 0.96);
-const tileMats: THREE.MeshStandardMaterial[] = [];
-const tiles: THREE.InstancedMesh[] = [];
-for (let z = 0; z < L; z++) {
-  const m = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.4, depthWrite: false, roughness: 0.15, metalness: 0 });
-  tileMats.push(m);
-  const im = new THREE.InstancedMesh(tileGeo, m, W * H);
-  im.userData.level = z;
-  tiles.push(im);
-  root.add(im);
-}
-const frames: THREE.LineSegments[] = [];
-const frameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(W + 0.12, 0.05, H + 0.12));
-for (let z = 0; z < L; z++) {
-  const f = new THREE.LineSegments(frameGeo, new THREE.LineBasicMaterial({ color: isArmyLevel(z) ? '#9fe3da' : '#6b8fb0', transparent: true, opacity: 0.6 }));
-  frames.push(f);
-  root.add(f);
-}
+const boardGroup = new THREE.Group();
 const piecesGroup = new THREE.Group();
-const markersGroup = new THREE.Group();
 const labelsGroup = new THREE.Group();
-root.add(piecesGroup, markersGroup, labelsGroup);
+scene.add(root);
+root.add(boardGroup, piecesGroup, labelsGroup);
+let frames: THREE.LineSegments[] = [];
+let layoutKey = '';
 
+const Lc = () => cur().cfg.L;
+const levelY = (z: number) => (z - (Lc() - 1) / 2) * spacing[view];
+const cellPos = (sq: number) => {
+  const g = cur();
+  return new THREE.Vector3(g.X[sq] - (W - 1) / 2, levelY(g.Z[sq]), (H - 1) / 2 - g.Y[sq]);
+};
+const CUBE = 0.94;
+const PIECE_SCALE: Record<View, number> = { plates: 1, cubes: 0.72 };
+/** Where a piece's base sits for square sq. */
+const piecePos = (sq: number) => {
+  const p = cellPos(sq);
+  p.y += view === 'plates' ? 0.02 : -CUBE / 2 + 0.06;
+  return p;
+};
+
+/** Rebuild cell meshes and frames when the layer count, view or spacing changes. */
+function buildLayout() {
+  const g = cur(), L = g.cfg.L;
+  const key = `${view}:${L}:${spacing[view]}`;
+  if (key === layoutKey) return;
+  layoutKey = key;
+  boardGroup.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose(); });
+  boardGroup.clear();
+  const cellGeo = view === 'plates' ? new THREE.BoxGeometry(0.96, 0.04, 0.96) : new THREE.BoxGeometry(CUBE, CUBE, CUBE);
+  meshes = {} as Record<Bucket, THREE.InstancedMesh>;
+  for (const b of BUCKETS) {
+    const im = new THREE.InstancedMesh(cellGeo, bucketMat[b], W * H * L);
+    im.setColorAt(0, COL.move); // allocate instance colours
+    im.count = 0;
+    im.userData.bucket = b;
+    im.renderOrder = b === 'strong' || b === 'soft' ? 2 : 1;
+    meshes[b] = im;
+    boardGroup.add(im);
+  }
+  cellMatrix.clear();
+  for (const sq of g.cells) cellMatrix.set(sq, new THREE.Matrix4().makeTranslation(cellPos(sq)));
+
+  // one outline mesh per layer and square colour, so light and dark edges get their own colour
+  frames = [];
+  const cellEdges = new THREE.EdgesGeometry(cellGeo);
+  for (let z = 0; z < L; z++) for (const light of [true, false]) {
+    const parts: THREE.BufferGeometry[] = [];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+      if (((x + y + z) % 2 === 1) === light) parts.push(cellEdges.clone().translate(x - (W - 1) / 2, 0, (H - 1) / 2 - y));
+    const f = new THREE.LineSegments(mergeGeometries(parts)!, new THREE.LineBasicMaterial({ transparent: true, depthWrite: false }));
+    f.position.y = levelY(z);
+    f.userData = { z, light };
+    f.renderOrder = 3;
+    frames.push(f);
+    boardGroup.add(f);
+  }
+}
+
+// labels
 const labelCache = new Map<string, THREE.SpriteMaterial>();
 function label(text: string, color = '#cfe6e2', size = 0.55) {
   const key = text + color;
   let m = labelCache.get(key);
   if (!m) {
     const c = document.createElement('canvas');
-    c.width = c.height = 128;
+    c.width = 256; c.height = 128;
     const ctx = c.getContext('2d')!;
     ctx.font = '700 84px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     ctx.fillStyle = color;
-    ctx.fillText(text, 64, 68);
+    ctx.fillText(text, 128, 68);
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     m = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
     labelCache.set(key, m);
   }
   const s = new THREE.Sprite(m);
-  s.scale.set(size, size, 1);
+  s.scale.set(size * 2, size, 1);
   return s;
 }
 
-const levelY = (z: number) => (z - MID) * spacing;
-const posOf = (sq: number, lift = 0) =>
-  new THREE.Vector3(game.X[sq] - (W - 1) / 2, levelY(game.Z[sq]) + 0.02 + lift, (H - 1) / 2 - game.Y[sq]);
-
-const markerGeo = new THREE.SphereGeometry(0.13, 18, 12);
 const ringGeo = new THREE.TorusGeometry(0.38, 0.045, 10, 36);
-const hitGeo = new THREE.CylinderGeometry(0.45, 0.45, 0.9, 12);
-const markerMat = new THREE.MeshStandardMaterial({ color: '#7ef0a0', emissive: '#2fbf66', emissiveIntensity: 0.9 });
-const markerMatFaded = new THREE.MeshStandardMaterial({ color: '#7ef0a0', emissive: '#2fbf66', emissiveIntensity: 0.6, transparent: true, opacity: 0.35, depthWrite: false });
-const ringMat = new THREE.MeshStandardMaterial({ color: '#ff6b5a', emissive: '#ff3b2a', emissiveIntensity: 0.8 });
 const warnMat = new THREE.MeshStandardMaterial({ color: '#ff6b5a', emissive: '#ff3b2a', emissiveIntensity: 1.2, transparent: true, opacity: 0.85 });
-const hitMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
-
-const COL = {
-  armyL: new THREE.Color('#d6e8e4'), armyD: new THREE.Color('#5f8f89'),
-  airL: new THREE.Color('#a8c2d6'), airD: new THREE.Color('#44627e'),
-  last: new THREE.Color('#e2ec7a'), sel: new THREE.Color('#5ec8ff'),
-  tgt: new THREE.Color('#8ff0b0'), warn: new THREE.Color('#ff6b5a'),
-};
 
 interface Anim { obj: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; t0: number; }
 let anims: Anim[] = [];
-const dummy = new THREE.Object3D();
+interface AnimReq { move: Move; fromPos: THREE.Vector3; rook?: [THREE.Vector3, number] }
+interface Ctx { threats: Set<number>; warn: Set<number>; last?: Move }
 
-/** Rebuild the whole scene from the game state (cheap: 448 tiles + ≤96 pieces). */
-function render3D(anim?: { move: Move; fromPos: THREE.Vector3; rook?: [THREE.Vector3, number] }) {
-  const last = game.history[game.history.length - 1];
-  const warnSet = new Set([...game.attackedKings(game.turn)]);
+function context(): Ctx {
+  if (editing) return { threats: new Set(), warn: new Set() };
+  const g = game;
+  const threats = new Set<number>();
+  if (showThreats && !over) {
+    const opp = (g.turn ^ 1) as Color;
+    for (const sq of g.cells) if (g.isAttacked(sq, opp)) threats.add(sq);
+  }
+  return { threats, warn: new Set(g.attackedKings(g.turn)), last: g.history[g.history.length - 1] };
+}
 
-  for (let z = 0; z < L; z++) {
-    const visible = focus < 0 || focus === z;
-    tileMats[z].opacity = visible ? (isArmyLevel(z) ? 0.42 : 0.3) : 0.05;
-    (frames[z].material as THREE.LineBasicMaterial).opacity = visible ? 0.65 : 0.12;
-    frames[z].position.set(0, levelY(z), 0);
-    const im = tiles[z];
-    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-      const i = x + y * W;
-      const sq = game.idx(x, y, z);
-      dummy.position.set(x - (W - 1) / 2, levelY(z), (H - 1) / 2 - y);
-      dummy.updateMatrix();
-      im.setMatrixAt(i, dummy.matrix);
-      const light = (x + y + z) % 2 === 1;
-      let c = isArmyLevel(z) ? (light ? COL.armyL : COL.armyD) : (light ? COL.airL : COL.airD);
-      if (last && (sq === last.from || sq === last.to)) c = COL.last;
-      if (targets.has(sq)) c = COL.tgt;
-      if (sq === selected) c = COL.sel;
-      if (warnSet.has(sq)) c = COL.warn;
-      im.setColorAt(i, c);
+function render3D(ctx: Ctx, anim?: AnimReq) {
+  buildLayout();
+  const g = cur(), L = g.cfg.L;
+  const pal = colors[view];
+  const cL = new THREE.Color(pal.light), cD = new THREE.Color(pal.dark);
+  for (const b of BUCKETS) bucketMat[b].opacity = OPACITY[view][b];
+  bucketMat.light.opacity = pal.lightOp;
+  bucketMat.dark.opacity = pal.darkOp;
+  bucketMat.faded.opacity = Math.min(OPACITY[view].faded, pal.darkOp * 0.2);
+
+  for (const b of BUCKETS) bucketIds[b].length = 0;
+  for (const sq of g.cells) {
+    const z = g.Z[sq];
+    const onFocus = focus < 0 || focus === z;
+    const light = (g.X[sq] + g.Y[sq] + z) % 2 === 1;
+    let b: Bucket = light ? 'light' : 'dark', c = light ? cL : cD;
+    if (sq === selected) { b = 'strong'; c = COL.sel; }
+    else if (targets.has(sq)) {
+      b = 'strong';
+      c = targets.get(sq)![0].capture ? COL.cap : ctx.threats.has(sq) ? COL.risky : COL.move;
     }
+    else if (ctx.warn.has(sq)) { b = 'strong'; c = COL.warn; }
+    else if (!onFocus) b = 'faded';
+    else if (ctx.threats.has(sq)) { b = 'soft'; c = COL.threat; }
+    else if (ctx.last && (sq === ctx.last.from || sq === ctx.last.to)) { b = 'soft'; c = COL.last; }
+    const i = bucketIds[b].length;
+    bucketIds[b].push(sq);
+    meshes[b].setMatrixAt(i, cellMatrix.get(sq)!);
+    meshes[b].setColorAt(i, c);
+  }
+  for (const b of BUCKETS) {
+    const im = meshes[b];
+    im.count = bucketIds[b].length;
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.computeBoundingSphere();
   }
+  for (const f of frames) {
+    const { z, light } = f.userData as { z: number; light: boolean };
+    const m = f.material as THREE.LineBasicMaterial;
+    const op = light ? pal.lightEdgeOp : pal.darkEdgeOp;
+    m.color.set(light ? pal.lightEdge : pal.darkEdge);
+    m.opacity = (focus < 0 || focus === z ? 1 : 0.15) * op;
+    f.visible = op > 0;
+  }
 
-  // labels: level letters on every level, coordinates on the focused (or middle) level
+
+  // labels: layer numbers beside each layer, file/rank letters on the focused (or 0) layer
   labelsGroup.clear();
-  for (let z = 0; z < L; z++) {
-    const s = label(LEVEL_NAMES[z], isArmyLevel(z) ? '#e8f3f1' : '#8fb0cc', 0.9);
-    s.position.set(-(W / 2) - 0.9, levelY(z), H / 2 + 0.2);
+  if (L > 1) for (let z = 0; z < L; z++) {
+    const s = label(levelLabel(z, L), z === zeroIndex(L) ? '#7ef0a0' : '#e8f3f1', 0.9);
+    s.position.set(-(W / 2) - 1.2, levelY(z), H / 2 + 0.2);
     s.material.opacity = focus < 0 || focus === z ? 1 : 0.25;
     labelsGroup.add(s);
   }
-  const cz = focus >= 0 ? focus : Math.round(MID);
+  const cz = focus >= 0 ? focus : zeroIndex(L);
+  const ly = levelY(cz) - (view === 'cubes' ? CUBE / 2 : 0);
   for (let x = 0; x < W; x++) {
     const s = label(FILE_NAMES[x], '#93aeab', 0.42);
-    s.position.set(x - (W - 1) / 2, levelY(cz), H / 2 + 0.45);
+    s.position.set(x - (W - 1) / 2, ly, H / 2 + 0.45);
     labelsGroup.add(s);
   }
   for (let y = 0; y < H; y++) {
     const s = label(String(y + 1), '#93aeab', 0.42);
-    s.position.set(-(W / 2) - 0.4, levelY(cz), (H - 1) / 2 - y);
+    s.position.set(-(W / 2) - 0.45, ly, (H - 1) / 2 - y);
     labelsGroup.add(s);
   }
 
   // pieces
   piecesGroup.clear();
   anims = [];
-  for (const sq of game.cells) {
-    const p = game.board[sq];
+  const scale = PIECE_SCALE[view];
+  for (const sq of g.cells) {
+    const p = g.board[sq];
     if (!isPiece(p)) continue;
     const c = colorOf(p);
-    const z = game.Z[sq];
-    const faded = focus >= 0 && focus !== z;
+    const faded = focus >= 0 && focus !== g.Z[sq] && !targets.has(sq);
     const m = new THREE.Mesh(GEOS[typeOf(p)], (sq === selected ? PIECE_MAT.selected : faded ? PIECE_MAT.faded : PIECE_MAT.normal)[c]);
-    m.position.copy(posOf(sq));
+    m.position.copy(piecePos(sq));
+    m.scale.setScalar(scale);
     if (typeOf(p) === KNIGHT) m.rotation.y = c === WHITE ? Math.PI / 2 : -Math.PI / 2;
     m.userData = { sq, piece: true };
     piecesGroup.add(m);
     if (anim && sq === anim.move.to) anims.push({ obj: m, from: anim.fromPos, to: m.position.clone(), t0: performance.now() });
     if (anim?.rook && sq === anim.rook[1]) anims.push({ obj: m, from: anim.rook[0], to: m.position.clone(), t0: performance.now() });
-    if (warnSet.has(sq)) {
+    if (ctx.warn.has(sq)) {
       const r = new THREE.Mesh(ringGeo, warnMat);
       r.rotation.x = Math.PI / 2;
-      r.position.copy(posOf(sq, 0.04));
+      r.position.copy(piecePos(sq)).y += 0.04;
       piecesGroup.add(r);
     }
   }
   for (const a of anims) a.obj.position.copy(a.from);
-
-  // move markers
-  markersGroup.clear();
-  for (const [sq, ms] of targets) {
-    const faded = focus >= 0 && focus !== game.Z[sq];
-    if (ms[0].capture) {
-      const r = new THREE.Mesh(ringGeo, ringMat);
-      r.rotation.x = Math.PI / 2;
-      r.position.copy(posOf(ms[0].flags & FLAG_EP ? sq : sq, 0.05));
-      markersGroup.add(r);
-    } else {
-      const d = new THREE.Mesh(markerGeo, faded ? markerMatFaded : markerMat);
-      d.position.copy(posOf(sq, 0.2));
-      markersGroup.add(d);
-    }
-    const hit = new THREE.Mesh(hitGeo, hitMat);
-    hit.position.copy(posOf(sq, 0.45));
-    hit.userData = { sq, marker: true };
-    markersGroup.add(hit);
-  }
 }
 
 // ------------------------------------------------------------------ picking
 
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-function pickSquare(clientX: number, clientY: number): { sq: number; kind: 'marker' | 'piece' | 'tile' } | null {
+function pickSquare(clientX: number, clientY: number): number | null {
   const r = canvas.getBoundingClientRect();
   ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
-  // explicit move markers win over anything in front of them
-  const mh = raycaster.intersectObjects(markersGroup.children.filter(o => o.userData.marker), false);
-  if (mh.length) return { sq: mh[0].object.userData.sq, kind: 'marker' };
-  const hits = raycaster.intersectObjects([...piecesGroup.children.filter(o => o.userData.piece), ...tiles], false);
+  const objs: THREE.Object3D[] = [...BUCKETS.map(b => meshes[b]), ...piecesGroup.children.filter(o => o.userData.piece)];
+  const hits = raycaster.intersectObjects(objs, false);
+  const g = cur();
+  const sqOf = (h: THREE.Intersection) =>
+    h.object.userData.piece ? h.object.userData.sq as number : bucketIds[h.object.userData.bucket as Bucket][h.instanceId!];
+  // coloured move targets win over anything in front of them
+  if (targets.size) for (const h of hits) { const sq = sqOf(h); if (targets.has(sq)) return sq; }
   for (const h of hits) {
-    if (h.object.userData.piece) {
-      const sq = h.object.userData.sq as number;
-      if (focus >= 0 && game.Z[sq] !== focus) continue;
-      return { sq, kind: 'piece' };
-    }
-    const z = h.object.userData.level as number;
-    if (focus >= 0 && z !== focus) continue;
-    const i = h.instanceId!;
-    const sq = game.idx(i % W, Math.floor(i / W), z);
-    if (targets.has(sq) || isPiece(game.board[sq])) return { sq, kind: 'tile' };
+    const sq = sqOf(h);
+    if (sq === undefined) continue;
+    if (focus >= 0 && g.Z[sq] !== focus) continue;
+    if (editing || isPiece(g.board[sq])) return sq;
   }
   return null;
 }
 
-let downAt: [number, number] | null = null;
-canvas.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY]; });
+let downAt: [number, number, number] | null = null;
+canvas.addEventListener('pointerdown', e => { downAt = [e.clientX, e.clientY, e.button]; });
 canvas.addEventListener('pointerup', e => {
-  if (!downAt || e.button !== 0) return;
+  if (!downAt || e.button !== downAt[2]) return;
   const moved = Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]);
   downAt = null;
   if (moved > 6) return; // that was a camera drag
-  const hit = pickSquare(e.clientX, e.clientY);
-  if (hit) clickSquare(hit.sq); else deselect();
+  if (e.button !== 0 && !(editing && e.button === 2)) return;
+  const sq = pickSquare(e.clientX, e.clientY);
+  if (sq !== null) clickSquare(sq, e.button);
+  else if (e.button === 0) deselect();
 });
 let hoverPending = false;
 canvas.addEventListener('pointermove', e => {
@@ -315,15 +393,17 @@ canvas.addEventListener('pointermove', e => {
   hoverPending = true;
   requestAnimationFrame(() => {
     hoverPending = false;
-    const hit = pickSquare(e.clientX, e.clientY);
-    const own = hit && isPiece(game.board[hit.sq]) && colorOf(game.board[hit.sq]) === game.turn;
-    canvas.style.cursor = hit && (hit.kind === 'marker' || targets.has(hit.sq) || own) ? 'pointer' : 'default';
+    const sq = pickSquare(e.clientX, e.clientY);
+    const g = cur();
+    const own = sq !== null && isPiece(g.board[sq]) && colorOf(g.board[sq]) === g.turn;
+    canvas.style.cursor = sq !== null && (editing || targets.has(sq) || own) ? 'pointer' : 'default';
   });
 });
 
-// ------------------------------------------------------------------ interaction
+// ------------------------------------------------------------------ play
 
-function clickSquare(sq: number) {
+function clickSquare(sq: number, button = 0) {
+  if (editing) { editorClick(sq, button); return; }
   if (over) return;
   if (selected >= 0 && targets.has(sq)) {
     const ms = targets.get(sq)!;
@@ -352,11 +432,11 @@ function deselect() {
 }
 
 function doMove(m: Move) {
-  const fromPos = posOf(m.from);
+  const fromPos = piecePos(m.from);
   let rook: [THREE.Vector3, number] | undefined;
   if (m.flags & FLAG_CASTLE) {
     const ks = m.to > m.from;
-    rook = [posOf(ks ? m.from + 3 : m.from - 4), ks ? m.from + 1 : m.from - 1];
+    rook = [piecePos(ks ? m.from + 3 : m.from - 4), ks ? m.from + 1 : m.from - 1];
   }
   log.push(game.moveText(m));
   game.play(m);
@@ -370,7 +450,7 @@ function doMove(m: Move) {
 }
 
 function undo() {
-  if (!game.history.length) return;
+  if (editing || !game.history.length) return;
   game.undo();
   log.pop();
   over = null;
@@ -380,69 +460,224 @@ function undo() {
   save();
 }
 
-function newGameClick() {
-  game = newGame();
+/** Start a fresh game from `s`, or open the editor if `s` can't be played as is. */
+function startFromSetup(s: Setup, message?: string) {
+  const errs = validateSetup(s);
+  if (errs.length) {
+    enterEditor(s);
+    $('edErr').textContent = errs.join(' ');
+    return;
+  }
+  setup = clone(s);
+  game = gameFromSetup(setup);
   log.length = 0;
   over = null;
   selected = -1;
   targets = new Map();
+  if (focus >= setup.layers) focus = -1;
   refresh();
+  resetCamera();
   save();
+  if (message) toast(message);
+}
+
+// ------------------------------------------------------------------ editor
+
+function enterEditor(from: Setup = setup) {
+  editing = true;
+  editSetup = clone(from);
+  edit = gameFromSetup(editSetup);
+  selected = -1;
+  targets = new Map();
+  if (focus >= editSetup.layers) focus = -1;
+  closeMenu();
+  $('hud').hidden = true;
+  $('editor').hidden = false;
+  $('edErr').textContent = '';
+  refresh();
+  resetCamera();
+}
+
+function exitEditor(apply: boolean) {
+  if (apply) {
+    const errs = validateSetup(editSetup);
+    if (errs.length) { $('edErr').textContent = errs.join(' '); return; }
+  }
+  editing = false;
+  selected = -1;
+  $('hud').hidden = false;
+  $('editor').hidden = true;
+  if (apply) startFromSetup(editSetup, 'New game started from your setup.');
+  else { if (focus >= game.cfg.L) focus = -1; refresh(); resetCamera(); }
+}
+
+function setEditSetup(s: Setup) {
+  const layersChanged = s.layers !== editSetup.layers;
+  editSetup = s;
+  edit = gameFromSetup(editSetup);
+  if (focus >= s.layers) focus = -1;
+  $('edErr').textContent = '';
+  refresh();
+  if (layersChanged) resetCamera();
+}
+
+function editPut(s: Setup, x: number, y: number, z: number, piece: [number, Color] | null): Setup {
+  const pieces = s.pieces.filter(p => !(p[0] === x && p[1] === y && p[2] === z));
+  if (piece) pieces.push([x, y, z, piece[0], piece[1]]);
+  return { layers: s.layers, pieces };
+}
+const onPromoRank = (type: number, color: Color, y: number) => type === PAWN && y === (color === WHITE ? H - 1 : 0);
+
+function editorClick(sq: number, button: number) {
+  const g = edit, p = g.board[sq];
+  const [x, y, z] = [g.X[sq], g.Y[sq], g.Z[sq]];
+  if (button === 2 || tool.kind === 'erase') {
+    selected = -1;
+    if (isPiece(p)) setEditSetup(editPut(editSetup, x, y, z, null)); else refresh();
+    return;
+  }
+  if (tool.kind === 'place') {
+    if (isPiece(p) && typeOf(p) === tool.type && colorOf(p) === tool.color) setEditSetup(editPut(editSetup, x, y, z, null));
+    else if (onPromoRank(tool.type, tool.color, y)) toast('A pawn can’t start on its promotion rank.');
+    else setEditSetup(editPut(editSetup, x, y, z, [tool.type, tool.color]));
+    return;
+  }
+  // move tool: pick up, then drop (replacing whatever is there)
+  if (selected < 0) { if (isPiece(p)) { selected = sq; refresh(); } return; }
+  if (sq === selected) { selected = -1; refresh(); return; }
+  const mp = g.board[selected];
+  if (onPromoRank(typeOf(mp), colorOf(mp), y)) { toast('A pawn can’t start on its promotion rank.'); return; }
+  const from = selected;
+  selected = -1;
+  let s = editPut(editSetup, g.X[from], g.Y[from], g.Z[from], null);
+  s = editPut(s, x, y, z, [typeOf(mp), colorOf(mp)]);
+  setEditSetup(s);
+}
+
+const palette = $('palette');
+palette.innerHTML = ([WHITE, BLACK] as Color[]).map(c =>
+  [KING, QUEEN, ROOK, BISHOP, KNIGHT, PAWN].map(t =>
+    `<button class="${c ? 'pb' : 'pw'}" data-t="${t}" data-c="${c}" title="Place ${c ? 'black' : 'white'} ${NAMES[t]}" aria-label="Place ${c ? 'black' : 'white'} ${NAMES[t]}">${GLYPH[t]}<small></small></button>`,
+  ).join('')).join('');
+palette.addEventListener('click', e => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-t]');
+  if (!b) return;
+  const t = +b.dataset.t!, c = +b.dataset.c! as Color;
+  tool = tool.kind === 'place' && tool.type === t && tool.color === c ? { kind: 'move' } : { kind: 'place', type: t, color: c };
+  selected = -1;
+  refresh();
+});
+$('edTools').addEventListener('click', e => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-tool]');
+  if (!b) return;
+  tool = { kind: b.dataset.tool as 'move' | 'erase' };
+  selected = -1;
+  refresh();
+});
+$('edLayersMinus').onclick = () => editLayers(editSetup.layers - 1);
+$('edLayersPlus').onclick = () => editLayers(editSetup.layers + 1);
+function editLayers(n: number) {
+  n = Math.max(1, Math.min(MAX_LAYERS, n));
+  if (n === editSetup.layers) return;
+  const r = relayer(editSetup, n);
+  setEditSetup(r.setup);
+  if (r.dropped) toast(`Removed ${r.dropped} piece${r.dropped === 1 ? '' : 's'} from deleted layers.`);
+}
+const edLayerSel = $<HTMLSelectElement>('edLayer');
+const pickedLayer = () => Math.min(+edLayerSel.value, editSetup.layers - 1);
+$('edArmy').onclick = () => {
+  const z = pickedLayer();
+  setEditSetup({ layers: editSetup.layers, pieces: [...editSetup.pieces.filter(p => p[2] !== z), ...armyOn(z)] });
+};
+$('edClearLayer').onclick = () => {
+  const z = pickedLayer();
+  setEditSetup({ layers: editSetup.layers, pieces: editSetup.pieces.filter(p => p[2] !== z) });
+};
+$('edClearAll').onclick = () => setEditSetup({ layers: editSetup.layers, pieces: [] });
+$('edReset').onclick = () => setEditSetup(standardSetup(editSetup.layers));
+$('edCancel').onclick = () => exitEditor(false);
+$('edStart').onclick = () => exitEditor(true);
+$('edSave').onclick = () => saveSetupAs($<HTMLInputElement>('edName').value, editSetup);
+
+function renderEditor() {
+  if (!editing) return;
+  const counts = new Map<string, number>();
+  for (const p of editSetup.pieces) counts.set(p[3] + ':' + p[4], (counts.get(p[3] + ':' + p[4]) || 0) + 1);
+  palette.querySelectorAll<HTMLElement>('[data-t]').forEach(b => {
+    const k = b.dataset.t + ':' + b.dataset.c;
+    b.querySelector('small')!.textContent = String(counts.get(k) || '');
+    b.classList.toggle('on', tool.kind === 'place' && String(tool.type) === b.dataset.t && String(tool.color) === b.dataset.c);
+  });
+  $('edTools').querySelectorAll<HTMLElement>('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === tool.kind));
+  const wk = counts.get(KING + ':0') || 0, bk = counts.get(KING + ':1') || 0;
+  const wn = editSetup.pieces.filter(p => p[4] === WHITE).length, bn = editSetup.pieces.length - wn;
+  $('edCount').textContent = `White ${wn} (${wk}♚) · Black ${bn} (${bk}♚)`;
+  $('edHint').textContent =
+    tool.kind === 'place' ? `Click squares to place a ${tool.color ? 'black' : 'white'} ${NAMES[tool.type]}. Click the same piece again to remove it.`
+      : tool.kind === 'erase' ? 'Click pieces to remove them.'
+        : selected >= 0 ? 'Now click where it should go (replaces anything there).'
+          : 'Click a piece to pick it up, or choose a piece above to place. Right-click removes. Focus one layer (number keys) to reach inner squares.';
+  $('edLayers').textContent = String(editSetup.layers);
+  const prev = edLayerSel.value;
+  const L = editSetup.layers;
+  edLayerSel.innerHTML = Array.from({ length: L }, (_, z) => L - 1 - z)
+    .map(z => `<option value="${z}">Layer ${levelLabel(z, L)}</option>`).join('');
+  edLayerSel.value = focus >= 0 ? String(focus) : (prev !== '' && +prev < L ? prev : String(zeroIndex(L)));
 }
 
 // ------------------------------------------------------------------ promotion dialog
 
 const promoDlg = $('promoDlg');
 function askPromotion(ms: Move[]) {
-  const box = $('promoBtns');
-  const names: Record<number, string> = { [QUEEN]: 'Queen', [ROOK]: 'Rook', [BISHOP]: 'Bishop', [KNIGHT]: 'Knight' };
-  const glyph: Record<number, string> = { [QUEEN]: '♛', [ROOK]: '♜', [BISHOP]: '♝', [KNIGHT]: '♞' };
-  box.innerHTML = '';
+  const boxEl = $('promoBtns');
+  boxEl.innerHTML = '';
   for (const m of ms) {
     const b = document.createElement('button');
-    b.innerHTML = `${glyph[m.promo]}<span>${names[m.promo]}</span>`;
+    b.innerHTML = `${GLYPH[m.promo]}<span>${NAMES[m.promo][0].toUpperCase() + NAMES[m.promo].slice(1)}</span>`;
     b.onclick = () => { promoDlg.classList.remove('open'); doMove(m); };
-    box.appendChild(b);
+    boxEl.appendChild(b);
   }
   promoDlg.classList.add('open');
-  (box.firstChild as HTMLButtonElement).focus();
+  (boxEl.firstChild as HTMLButtonElement).focus();
 }
 
-// ------------------------------------------------------------------ 2D level boards + HUD
+// ------------------------------------------------------------------ 2D layer boards + HUD
 
-const GLYPH = ' ♟♞♝♜♛♚';
 const levelsEl = $('levels');
 const focusbar = $('focusbar');
 
-function renderPanels() {
-  const last = game.history[game.history.length - 1];
-  const warn = new Set(game.attackedKings(game.turn));
+function renderPanels(ctx: Ctx) {
+  const g = cur(), L = g.cfg.L;
   let html = '';
   for (let z = L - 1; z >= 0; z--) {
     let count = 0, cells = '';
     for (let y = H - 1; y >= 0; y--) for (let x = 0; x < W; x++) {
-      const sq = game.idx(x, y, z);
-      const p = game.board[sq];
+      const sq = g.idx(x, y, z);
+      const p = g.board[sq];
       const cls = ['c', (x + y + z) % 2 ? 'l' : 'd'];
-      let g = '';
-      if (isPiece(p)) { count++; g = GLYPH[typeOf(p)]; cls.push(colorOf(p) ? 'pb' : 'pw'); }
-      if (last && (sq === last.from || sq === last.to)) cls.push('last');
+      let gl = '';
+      if (isPiece(p)) { count++; gl = GLYPH[typeOf(p)]; cls.push(colorOf(p) ? 'pb' : 'pw'); }
+      if (ctx.last && (sq === ctx.last.from || sq === ctx.last.to)) cls.push('lastm');
+      if (ctx.threats.has(sq)) cls.push('thr');
+      if (targets.has(sq)) cls.push(targets.get(sq)![0].capture ? 'cap' : ctx.threats.has(sq) ? 'risky' : 'mv');
       if (sq === selected) cls.push('sel');
-      if (targets.has(sq)) cls.push(isPiece(p) || targets.get(sq)![0].capture ? 'cap' : 'tgt');
-      if (warn.has(sq)) cls.push('warn');
-      cells += `<div class="${cls.join(' ')}" data-sq="${sq}" title="${game.squareName(sq)}">${g}</div>`;
+      if (ctx.warn.has(sq)) cls.push('warn');
+      cells += `<div class="${cls.join(' ')}" data-sq="${sq}" title="${g.squareName(sq)}">${gl}</div>`;
     }
-    html += `<div class="lv ${isArmyLevel(z) ? '' : 'air'} ${focus === z ? 'focus' : ''}">
-      <div class="lvh" data-level="${z}"><b>${LEVEL_NAMES[z]}</b><span>${count ? count + ' pieces' : 'empty'}</span></div>
+    html += `<div class="lv ${focus === z ? 'focus' : ''}">
+      <div class="lvh" data-level="${z}"><b>${L > 1 ? 'Layer ' + levelLabel(z, L) : 'Board'}</b><span>${count ? count + ' pieces' : 'empty'}</span></div>
       <div class="grid">${cells}</div></div>`;
   }
   levelsEl.innerHTML = html;
+  levelsEl.style.setProperty('--cl', colors[view].light);
+  levelsEl.style.setProperty('--cd', colors[view].dark);
 
-  focusbar.innerHTML = [`<button data-f="-1" class="army ${focus < 0 ? 'on' : ''}" title="Show all levels (0)">All</button>`,
+  focusbar.hidden = L === 1;
+  focusbar.innerHTML = [`<button data-f="-1" class="${focus < 0 ? 'on' : ''}" title="Show all layers (0)">All</button>`,
     ...Array.from({ length: L }, (_, z) =>
-      `<button data-f="${z}" class="${isArmyLevel(z) ? 'army' : ''} ${focus === z ? 'on' : ''}" title="Focus level ${LEVEL_NAMES[z]} (${z + 1})">${LEVEL_NAMES[z]}</button>`)].join('');
+      `<button data-f="${z}" class="${focus === z ? 'on' : ''}" title="Focus layer ${levelLabel(z, L)} (${z + 1})">${levelLabel(z, L)}</button>`)].join('');
 
-  // HUD
+  if (editing) { renderEditor(); return; }
   const t = game.turn;
   $('turnSw').className = 'sw ' + (t === WHITE ? 'w' : 'b');
   $('turnText').textContent = over ? 'Game over' : (t === WHITE ? 'White' : 'Black') + ' to move';
@@ -454,12 +689,13 @@ function renderPanels() {
   msg.className = '';
   if (over) msg.textContent = statusText(over);
   else if (game.inCheck()) { msg.textContent = 'Check! Your last king must escape.'; msg.className = 'warn'; }
-  else if (warn.size) {
-    msg.textContent = `King${warn.size > 1 ? 's' : ''} under attack: ${[...warn].map(s => game.squareName(s)).join(', ')}`;
+  else if (ctx.warn.size) {
+    msg.textContent = `King${ctx.warn.size > 1 ? 's' : ''} under attack: ${[...ctx.warn].map(s => game.squareName(s)).join(', ')}`;
     msg.className = 'warn';
   } else msg.textContent = selected >= 0 ? `${game.squareName(selected)} selected · ${targets.size} target${targets.size === 1 ? '' : 's'}` : 'Click a piece to see where it can go.';
   $('lastmove').textContent = log.length ? `Last: ${log[log.length - 1]}` : '';
-  $('log').innerHTML = log.map(s => `<li>${s}</li>`).join('');
+  $('log').innerHTML = log.map(s => `<li>${esc(s)}</li>`).join('');
+  $('lgRisky').hidden = $('lgThreat').hidden = !showThreats;
 }
 
 levelsEl.addEventListener('click', e => {
@@ -467,14 +703,18 @@ levelsEl.addEventListener('click', e => {
   const cell = t.closest<HTMLElement>('[data-sq]');
   if (cell) { clickSquare(+cell.dataset.sq!); return; }
   const h = t.closest<HTMLElement>('[data-level]');
-  if (h) setFocus(focus === +h.dataset.level! ? -1 : +h.dataset.level!);
+  if (h && cur().cfg.L > 1) setFocus(focus === +h.dataset.level! ? -1 : +h.dataset.level!);
+});
+levelsEl.addEventListener('contextmenu', e => {
+  const cell = (e.target as HTMLElement).closest<HTMLElement>('[data-sq]');
+  if (cell && editing) { e.preventDefault(); clickSquare(+cell.dataset.sq!, 2); }
 });
 focusbar.addEventListener('click', e => {
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-f]');
   if (b) setFocus(+b.dataset.f!);
 });
 
-function setFocus(z: number) { focus = z; refresh(); }
+function setFocus(z: number) { focus = z < cur().cfg.L ? z : -1; refresh(); }
 
 function statusText(s: Status) {
   switch (s.kind) {
@@ -486,20 +726,117 @@ function statusText(s: Status) {
   }
 }
 
-function refresh(anim?: Parameters<typeof render3D>[0]) {
-  render3D(anim);
-  renderPanels();
+function refresh(anim?: AnimReq) {
+  const ctx = context();
+  render3D(ctx, anim);
+  renderPanels(ctx);
+  renderMenu();
 }
 
-// ------------------------------------------------------------------ menu & dialogs
+// ------------------------------------------------------------------ toast
+
+let toastTimer = 0;
+function toast(text: string) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+// ------------------------------------------------------------------ saved setups (this browser)
+
+const SETUPS_KEY = 'trilevel-setups-v1';
+function loadSaved(): Record<string, Setup> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETUPS_KEY) || '{}') as Record<string, unknown>;
+    const out: Record<string, Setup> = {};
+    for (const [k, v] of Object.entries(raw)) { const s = parseSetup(v); if (s) out[k] = s; }
+    return out;
+  } catch { return {}; }
+}
+function storeSaved(o: Record<string, Setup>) {
+  try { localStorage.setItem(SETUPS_KEY, JSON.stringify(o)); return true; } catch { return false; }
+}
+function saveSetupAs(name: string, s: Setup) {
+  name = name.trim();
+  if (!name) { toast('Give the setup a name first.'); return; }
+  const all = loadSaved();
+  const existed = name in all;
+  all[name] = clone(s);
+  if (!storeSaved(all)) { toast('This browser blocked saving.'); return; }
+  toast(existed ? `Updated “${name}”.` : `Saved “${name}”.`);
+  renderSetupList(`s:${name}`);
+}
+const setupList = $<HTMLSelectElement>('setupList');
+function renderSetupList(selectValue?: string) {
+  const saved = loadSaved();
+  const prev = selectValue ?? setupList.value;
+  setupList.innerHTML =
+    `<optgroup label="Built-in">${PRESETS.map((p, i) => `<option value="p:${i}">${esc(p.name)}</option>`).join('')}</optgroup>` +
+    (Object.keys(saved).length
+      ? `<optgroup label="Saved in this browser">${Object.keys(saved).sort().map(n => `<option value="s:${esc(n)}">${esc(n)} (${saved[n].layers} layer${saved[n].layers > 1 ? 's' : ''})</option>`).join('')}</optgroup>`
+      : '');
+  if ([...setupList.options].some(o => o.value === prev)) setupList.value = prev;
+  $<HTMLButtonElement>('setupDelete').disabled = !setupList.value.startsWith('s:');
+}
+function chosenSetup(): Setup | null {
+  const v = setupList.value;
+  if (v.startsWith('p:')) return PRESETS[+v.slice(2)]?.setup ?? null;
+  if (v.startsWith('s:')) return loadSaved()[v.slice(2)] ?? null;
+  return null;
+}
+setupList.onchange = () => renderSetupList();
+$('setupLoad').onclick = () => {
+  const s = chosenSetup();
+  if (!s) return;
+  const name = setupList.selectedOptions[0]?.textContent ?? 'setup';
+  if (editing) { setEditSetup(clone(s)); closeMenu(); toast(`Loaded “${name}” into the editor.`); return; }
+  closeMenu();
+  startFromSetup(s, `Loaded “${name}”.`);
+};
+$('setupDelete').onclick = () => {
+  const v = setupList.value;
+  if (!v.startsWith('s:')) return;
+  const btn = $<HTMLButtonElement>('setupDelete');
+  if (!btn.classList.contains('armed')) {
+    btn.classList.add('armed'); btn.textContent = 'Click again to delete';
+    setTimeout(() => { btn.classList.remove('armed'); btn.textContent = 'Delete'; }, 3000);
+    return;
+  }
+  btn.classList.remove('armed'); btn.textContent = 'Delete';
+  const all = loadSaved();
+  delete all[v.slice(2)];
+  storeSaved(all);
+  renderSetupList('p:0');
+  toast('Setup deleted.');
+};
+$('saveBtn').onclick = () => saveSetupAs($<HTMLInputElement>('saveName').value, editing ? editSetup : setup);
+const shareInput = $<HTMLInputElement>('shareCode');
+$('copyCode').onclick = async () => {
+  const code = encodeSetup(editing ? editSetup : setup);
+  shareInput.value = code;
+  try { await navigator.clipboard.writeText(code); toast('Setup code copied. Send it to a friend.'); }
+  catch { shareInput.select(); toast('Copy the selected code with Ctrl+C.'); }
+};
+$('loadCode').onclick = () => {
+  const s = decodeSetup(shareInput.value);
+  if (!s) { toast('That setup code isn’t valid.'); return; }
+  closeMenu();
+  if (editing) { setEditSetup(s); toast('Code loaded into the editor.'); }
+  else startFromSetup(s, 'Setup loaded from code.');
+};
+
+// ------------------------------------------------------------------ menu
 
 const menu = $('menu');
-const openMenu = () => { menu.classList.add('open'); $('mResume').focus(); };
-const closeMenu = () => { menu.classList.remove('open'); disarmNew(); };
+const openMenu = () => { renderSetupList(); renderMenu(); menu.classList.add('open'); $('mResume').focus(); };
+function closeMenu() { menu.classList.remove('open'); disarmNew(); $('layersConfirm').hidden = true; }
 $('btnMenu').onclick = openMenu;
 $('mResume').onclick = closeMenu;
 menu.addEventListener('click', e => { if (e.target === menu) closeMenu(); });
-const confirmNew = $('confirmNew');
+
+const confirmNew = $<HTMLButtonElement>('confirmNew');
 let armTimer = 0;
 function disarmNew() { confirmNew.classList.remove('armed'); confirmNew.textContent = 'New game'; clearTimeout(armTimer); }
 confirmNew.onclick = () => {
@@ -510,21 +847,98 @@ confirmNew.onclick = () => {
     return;
   }
   disarmNew();
-  newGameClick();
   closeMenu();
+  startFromSetup(setup);
 };
-$('mUndo').onclick = () => { undo(); };
+$('mUndo').onclick = () => undo();
 $('mCam').onclick = () => { resetCamera(); closeMenu(); };
+$('mEdit').onclick = () => enterEditor(editing ? editSetup : setup);
+
+// layer count from the menu
+let pendingLayers = 0;
+$('layersMinus').onclick = () => menuLayers(Lc() - 1);
+$('layersPlus').onclick = () => menuLayers(Lc() + 1);
+function menuLayers(n: number) {
+  n = Math.max(1, Math.min(MAX_LAYERS, n));
+  if (n === Lc()) return;
+  if (editing) { editLayers(n); return; }
+  const dropped = relayer(setup, n).dropped;
+  if (game.history.length || dropped) {
+    pendingLayers = n;
+    $('layersConfirmText').textContent =
+      `Restart the game with ${n} layer${n > 1 ? 's' : ''}?` + (dropped ? ` ${dropped} pieces on removed layers will be deleted.` : '');
+    $('layersConfirm').hidden = false;
+    return;
+  }
+  applyLayers(n);
+}
+function applyLayers(n: number) {
+  $('layersConfirm').hidden = true;
+  const r = relayer(setup, n);
+  startFromSetup(r.setup, `${n} layer${n > 1 ? 's' : ''}.` + (r.dropped ? ` Removed ${r.dropped} pieces.` : ''));
+}
+$('layersApply').onclick = () => applyLayers(pendingLayers);
+$('layersCancel').onclick = () => { $('layersConfirm').hidden = true; };
+
+// view settings
 const spacingEl = $<HTMLInputElement>('spacing');
-spacingEl.oninput = () => { spacing = +spacingEl.value; refresh(); };
+spacingEl.oninput = () => { spacing[view] = +spacingEl.value; refresh(); savePrefs(); };
+function setView(v: View) {
+  if (v === view) return;
+  view = v;
+  refresh();
+  resetCamera();
+  savePrefs();
+}
+$('viewSeg').addEventListener('click', e => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-view]');
+  if (b) setView(b.dataset.view as View);
+});
+function setThreats(on: boolean) { showThreats = on; refresh(); savePrefs(); }
+$('btnThreats').onclick = () => setThreats(!showThreats);
+const optThreats = $<HTMLInputElement>('optThreats');
+optThreats.onchange = () => setThreats(optThreats.checked);
 const showLevels = $<HTMLInputElement>('showLevels');
 const toggleLevels = (on = levelsEl.classList.contains('hidden')) => {
   levelsEl.classList.toggle('hidden', !on);
   showLevels.checked = on;
+  savePrefs();
 };
 showLevels.onchange = () => toggleLevels(showLevels.checked);
 $('btnLevels').onclick = () => toggleLevels();
-if (innerWidth < 700) toggleLevels(false);
+
+// colour editor (edits the palette of the current view)
+const COLOR_FIELDS = [['light', 'lightOp'], ['lightEdge', 'lightEdgeOp'], ['dark', 'darkOp'], ['darkEdge', 'darkEdgeOp']] as const;
+for (const [c, o] of COLOR_FIELDS) {
+  const ci = $<HTMLInputElement>('pal_' + c), oi = $<HTMLInputElement>('pal_' + o);
+  ci.oninput = () => { colors[view][c] = ci.value; refresh(); };
+  oi.oninput = () => { colors[view][o] = +oi.value; refresh(); };
+  ci.onchange = oi.onchange = () => savePrefs();
+}
+$('palReset').onclick = () => { colors[view] = { ...DEFAULT_PALETTE[view] }; refresh(); savePrefs(); };
+
+function renderMenu() {
+  $('palTitle').textContent = `Colours (${view} view)`;
+  for (const [c, o] of COLOR_FIELDS) {
+    $<HTMLInputElement>('pal_' + c).value = colors[view][c];
+    $<HTMLInputElement>('pal_' + o).value = String(colors[view][o]);
+  }
+  $('layersVal').textContent = String(Lc());
+  $<HTMLButtonElement>('layersMinus').disabled = Lc() <= 1;
+  $<HTMLButtonElement>('layersPlus').disabled = Lc() >= MAX_LAYERS;
+  $<HTMLButtonElement>('edLayersMinus').disabled = editSetup.layers <= 1;
+  $<HTMLButtonElement>('edLayersPlus').disabled = editSetup.layers >= MAX_LAYERS;
+  confirmNew.disabled = editing;
+  $<HTMLButtonElement>('mUndo').disabled = editing || !game.history.length;
+  $('mEdit').textContent = editing ? 'Back to the editor' : 'Edit setup…';
+  $('viewSeg').querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === view));
+  const [lo, hi] = SPACING_RANGE[view];
+  spacingEl.min = String(lo); spacingEl.max = String(hi); spacingEl.value = String(spacing[view]);
+  optThreats.checked = showThreats;
+  const bt = $('btnThreats');
+  bt.setAttribute('aria-pressed', String(showThreats));
+  bt.hidden = editing;
+}
 
 const overDlg = $('overDlg');
 function showGameOver() {
@@ -533,52 +947,89 @@ function showGameOver() {
   $('overText').textContent = statusText(over);
   overDlg.classList.add('open');
 }
-$('overNew').onclick = () => { overDlg.classList.remove('open'); newGameClick(); };
+$('overNew').onclick = () => { overDlg.classList.remove('open'); startFromSetup(setup); };
 $('overLook').onclick = () => overDlg.classList.remove('open');
 
 addEventListener('keydown', e => {
-  if ((e.target as HTMLElement).tagName === 'INPUT') return;
+  const tag = (e.target as HTMLElement).tagName;
+  if (tag === 'INPUT' || tag === 'SELECT') return;
   if (e.key === 'Escape') {
     if (promoDlg.classList.contains('open')) promoDlg.classList.remove('open');
     else if (overDlg.classList.contains('open')) overDlg.classList.remove('open');
     else if (menu.classList.contains('open')) closeMenu();
-    else if (selected >= 0) deselect();
+    else if (selected >= 0) { selected = -1; targets = new Map(); refresh(); }
     else openMenu();
     return;
   }
   if (menu.classList.contains('open') || promoDlg.classList.contains('open')) return;
-  if (e.key >= '0' && e.key <= '9' && +e.key <= L) setFocus(+e.key - 1);
-  else if (e.key === 'u' || e.key === 'U' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) undo();
-  else if (e.key === 'l' || e.key === 'L') toggleLevels();
+  const k = e.key.toLowerCase();
+  if (e.key >= '0' && e.key <= '9') { const n = +e.key; if (n <= Lc()) setFocus(n - 1); }
+  else if (k === 'u' || (k === 'z' && (e.ctrlKey || e.metaKey))) undo();
+  else if (k === 'l') toggleLevels();
+  else if (k === 't' && !editing) setThreats(!showThreats);
+  else if (k === 'v') setView(view === 'plates' ? 'cubes' : 'plates');
 });
 
 // ------------------------------------------------------------------ save / restore (this browser only)
 
-const SAVE_KEY = 'trilevel-chess-v1';
+const STATE_KEY = 'trilevel-state-v2';
 function save() {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(game.history.map(m => [m.from, m.to, m.promo]))); } catch { /* storage unavailable */ }
+  try {
+    const prev = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
+    localStorage.setItem(STATE_KEY, JSON.stringify({ ...prev, setup, moves: game.history.map(m => [m.from, m.to, m.promo]) }));
+  } catch { /* storage unavailable */ }
+}
+function savePrefs() {
+  try {
+    const prev = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
+    localStorage.setItem(STATE_KEY, JSON.stringify({
+      ...prev, prefs: { view, spacing, colors, showThreats, showLevels: !levelsEl.classList.contains('hidden') },
+    }));
+  } catch { /* storage unavailable */ }
 }
 function restore() {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return;
-    for (const [from, to, promo] of JSON.parse(raw) as [number, number, number][]) {
+    const st = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
+    const p = st.prefs;
+    if (p) {
+      if (p.view === 'plates' || p.view === 'cubes') view = p.view;
+      for (const v of ['plates', 'cubes'] as View[]) {
+        const n = +p.spacing?.[v];
+        if (n >= SPACING_RANGE[v][0] && n <= SPACING_RANGE[v][1]) spacing[v] = n;
+      }
+      showThreats = !!p.showThreats;
+      for (const v of ['plates', 'cubes'] as View[]) {
+        const q = (p.colors ?? p.palette)?.[v];
+        if (!q) continue;
+        if (HEX.test(q.edge)) colors[v].lightEdge = colors[v].darkEdge = q.edge; // older single-edge saves
+        for (const k of ['light', 'dark', 'lightEdge', 'darkEdge'] as const) if (HEX.test(q[k])) colors[v][k] = q[k];
+        for (const k of ['lightOp', 'darkOp', 'lightEdgeOp', 'darkEdgeOp'] as const) if (q[k] >= 0 && q[k] <= 1) colors[v][k] = q[k];
+      }
+      if (p.showLevels === false) levelsEl.classList.add('hidden');
+    }
+    const s = parseSetup(st.setup);
+    if (!s || validateSetup(s).length) return;
+    setup = s;
+    game = gameFromSetup(setup);
+    for (const [from, to, promo] of (st.moves || []) as [number, number, number][]) {
       const m = game.legalMoves().find(x => x.from === from && x.to === to && x.promo === promo);
       if (!m) break;
       log.push(game.moveText(m));
       game.play(m);
     }
-    const st = game.status();
-    over = st.kind === 'playing' ? null : st;
+    const status = game.status();
+    over = status.kind === 'playing' ? null : status;
   } catch { /* ignore broken save */ }
 }
 
-// ------------------------------------------------------------------ loop
+// ------------------------------------------------------------------ start
 
 restore();
+if (innerWidth < 700) levelsEl.classList.add('hidden');
+showLevels.checked = !levelsEl.classList.contains('hidden');
+editSetup = setup;
 refresh();
-// open the level panel scrolled to the top army level
-levelsEl.querySelector<HTMLElement>(`[data-level="${Math.max(...START_LEVELS)}"]`)?.parentElement?.scrollIntoView({ block: 'start' });
+resetCamera();
 document.fonts?.ready.then(() => { labelCache.clear(); refresh(); });
 
 const ANIM_MS = 260;
@@ -596,13 +1047,12 @@ renderer.setAnimationLoop(() => {
   renderer.render(scene, camera);
 });
 
-// expose for debugging in the console
+// debugging helpers for the browser console
 Object.assign(window, {
-  game: () => game,
-  screenOf: (sq: number, lift = 0.2) => {
-    const v = posOf(sq, lift).project(camera);
+  game: () => cur(),
+  screenOf: (sq: number) => {
+    const v = cellPos(sq).project(camera);
     return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight];
   },
   BLACK, KING,
 });
-export type { Color };
