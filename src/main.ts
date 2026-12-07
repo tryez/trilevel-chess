@@ -25,8 +25,16 @@ let selected = -1;
 let targets = new Map<number, Move[]>(); // target square -> moves (several when promoting)
 let focus = -1;                          // -1 = all layers
 let view: View = 'plates';
-const spacing: Record<View, number> = { plates: 2.4, cubes: 1.25 };
-const SPACING_RANGE: Record<View, [number, number]> = { plates: [1.4, 4], cubes: [1, 3] };
+// Empty space between layers and between neighbouring cells, per view.
+const DEFAULT_GAPS: Record<View, { layer: number; cell: number }> = { plates: { layer: 2.36, cell: 0.04 }, cubes: { layer: 0, cell: 0 } };
+const gaps: Record<View, { layer: number; cell: number }> = { plates: { ...DEFAULT_GAPS.plates }, cubes: { ...DEFAULT_GAPS.cubes } };
+const GAP_RANGE: Record<View, { layer: [number, number]; cell: [number, number] }> = {
+  plates: { layer: [0.5, 4], cell: [0, 1] },
+  cubes: { layer: [0, 3], cell: [0, 1] },
+};
+const CELL_H: Record<View, number> = { plates: 0.04, cubes: 1 }; // cell thickness
+const pitch = () => 1 + gaps[view].cell;                       // distance between cell centres
+const layerPitch = () => CELL_H[view] + gaps[view].layer;      // distance between layer centres
 let showThreats = false;
 let over: Status | null = null;
 const log: string[] = [];
@@ -62,7 +70,7 @@ rim.position.set(-10, 4, -12);
 scene.add(rim);
 
 function resetCamera() {
-  const height = (cur().cfg.L - 1) * spacing[view];
+  const height = (cur().cfg.L - 1) * layerPitch();
   let k = Math.max(0.8, (Math.max(8, height) + 8) / 22.4);
   if (camera.aspect < 1) k *= 1.5;
   camera.position.set(10 * k, 11 * k, 20 * k);
@@ -141,7 +149,7 @@ interface Palette {
 }
 const DEFAULT_PALETTE: Record<View, Palette> = {
   plates: { light: '#d6e8e4', lightOp: 0.45, lightEdge: '#9fe3da', lightEdgeOp: 0.3, dark: '#5f8f89', darkOp: 0.45, darkEdge: '#9fe3da', darkEdgeOp: 0.3 },
-  cubes: { light: '#f2f0ea', lightOp: 0.08, lightEdge: '#e8e8e8', lightEdgeOp: 0.2, dark: '#4a2c1a', darkOp: 0.3, darkEdge: '#8a6a52', darkEdgeOp: 0.2 },
+  cubes: { light: '#f2f0ea', lightOp: 0.27, lightEdge: '#d0d0d0', lightEdgeOp: 0, dark: '#4a2c1a', darkOp: 0, darkEdge: '#ffffff', darkEdgeOp: 0 },
 };
 const colors: Record<View, Palette> = { plates: { ...DEFAULT_PALETTE.plates }, cubes: { ...DEFAULT_PALETTE.cubes } };
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -162,29 +170,28 @@ let frames: THREE.LineSegments[] = [];
 let layoutKey = '';
 
 const Lc = () => cur().cfg.L;
-const levelY = (z: number) => (z - (Lc() - 1) / 2) * spacing[view];
+const levelY = (z: number) => (z - (Lc() - 1) / 2) * layerPitch();
 const cellPos = (sq: number) => {
   const g = cur();
-  return new THREE.Vector3(g.X[sq] - (W - 1) / 2, levelY(g.Z[sq]), (H - 1) / 2 - g.Y[sq]);
+  return new THREE.Vector3((g.X[sq] - (W - 1) / 2) * pitch(), levelY(g.Z[sq]), ((H - 1) / 2 - g.Y[sq]) * pitch());
 };
-const CUBE = 0.94;
-const PIECE_SCALE: Record<View, number> = { plates: 1, cubes: 0.72 };
+const PIECE_SCALE: Record<View, number> = { plates: 1, cubes: 0.76 };
 /** Where a piece's base sits for square sq. */
 const piecePos = (sq: number) => {
   const p = cellPos(sq);
-  p.y += view === 'plates' ? 0.02 : -CUBE / 2 + 0.06;
+  p.y += view === 'plates' ? 0.02 : -0.5 + 0.06;
   return p;
 };
 
 /** Rebuild cell meshes and frames when the layer count, view or spacing changes. */
 function buildLayout() {
   const g = cur(), L = g.cfg.L;
-  const key = `${view}:${L}:${spacing[view]}`;
+  const key = `${view}:${L}:${gaps[view].layer}:${gaps[view].cell}`;
   if (key === layoutKey) return;
   layoutKey = key;
   boardGroup.traverse(o => { if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose(); });
   boardGroup.clear();
-  const cellGeo = view === 'plates' ? new THREE.BoxGeometry(0.96, 0.04, 0.96) : new THREE.BoxGeometry(CUBE, CUBE, CUBE);
+  const cellGeo = new THREE.BoxGeometry(1, CELL_H[view], 1);
   meshes = {} as Record<Bucket, THREE.InstancedMesh>;
   for (const b of BUCKETS) {
     const im = new THREE.InstancedMesh(cellGeo, bucketMat[b], W * H * L);
@@ -204,7 +211,7 @@ function buildLayout() {
   for (let z = 0; z < L; z++) for (const light of [true, false]) {
     const parts: THREE.BufferGeometry[] = [];
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
-      if (((x + y + z) % 2 === 1) === light) parts.push(cellEdges.clone().translate(x - (W - 1) / 2, 0, (H - 1) / 2 - y));
+      if (((x + y + z) % 2 === 1) === light) parts.push(cellEdges.clone().translate((x - (W - 1) / 2) * pitch(), 0, ((H - 1) / 2 - y) * pitch()));
     const f = new THREE.LineSegments(mergeGeometries(parts)!, new THREE.LineBasicMaterial({ transparent: true, depthWrite: false }));
     f.position.y = levelY(z);
     f.userData = { z, light };
@@ -307,20 +314,20 @@ function render3D(ctx: Ctx, anim?: AnimReq) {
   labelsGroup.clear();
   if (L > 1) for (let z = 0; z < L; z++) {
     const s = label(levelLabel(z, L), z === zeroIndex(L) ? '#7ef0a0' : '#e8f3f1', 0.9);
-    s.position.set(-(W / 2) - 1.2, levelY(z), H / 2 + 0.2);
+    s.position.set(-(W / 2) * pitch() - 1.2, levelY(z), (H / 2) * pitch() + 0.2);
     s.material.opacity = focus < 0 || focus === z ? 1 : 0.25;
     labelsGroup.add(s);
   }
   const cz = focus >= 0 ? focus : zeroIndex(L);
-  const ly = levelY(cz) - (view === 'cubes' ? CUBE / 2 : 0);
+  const ly = levelY(cz) - CELL_H[view] / 2;
   for (let x = 0; x < W; x++) {
     const s = label(FILE_NAMES[x], '#93aeab', 0.42);
-    s.position.set(x - (W - 1) / 2, ly, H / 2 + 0.45);
+    s.position.set((x - (W - 1) / 2) * pitch(), ly, (H / 2) * pitch() + 0.45);
     labelsGroup.add(s);
   }
   for (let y = 0; y < H; y++) {
     const s = label(String(y + 1), '#93aeab', 0.42);
-    s.position.set(-(W / 2) - 0.45, ly, (H - 1) / 2 - y);
+    s.position.set(-(W / 2) * pitch() - 0.45, ly, ((H - 1) / 2 - y) * pitch());
     labelsGroup.add(s);
   }
 
@@ -881,8 +888,11 @@ $('layersApply').onclick = () => applyLayers(pendingLayers);
 $('layersCancel').onclick = () => { $('layersConfirm').hidden = true; };
 
 // view settings
-const spacingEl = $<HTMLInputElement>('spacing');
-spacingEl.oninput = () => { spacing[view] = +spacingEl.value; refresh(); savePrefs(); };
+const layerGapEl = $<HTMLInputElement>('layerGap');
+const cellGapEl = $<HTMLInputElement>('cellGap');
+layerGapEl.oninput = () => { gaps[view].layer = +layerGapEl.value; refresh(); };
+cellGapEl.oninput = () => { gaps[view].cell = +cellGapEl.value; refresh(); };
+layerGapEl.onchange = cellGapEl.onchange = () => savePrefs();
 function setView(v: View) {
   if (v === view) return;
   view = v;
@@ -932,8 +942,10 @@ function renderMenu() {
   $<HTMLButtonElement>('mUndo').disabled = editing || !game.history.length;
   $('mEdit').textContent = editing ? 'Back to the editor' : 'Edit setup…';
   $('viewSeg').querySelectorAll<HTMLElement>('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === view));
-  const [lo, hi] = SPACING_RANGE[view];
-  spacingEl.min = String(lo); spacingEl.max = String(hi); spacingEl.value = String(spacing[view]);
+  const gr = GAP_RANGE[view];
+  layerGapEl.min = String(gr.layer[0]); layerGapEl.max = String(gr.layer[1]); layerGapEl.value = String(gaps[view].layer);
+  cellGapEl.min = String(gr.cell[0]); cellGapEl.max = String(gr.cell[1]); cellGapEl.value = String(gaps[view].cell);
+  $('cellGapLbl').textContent = view === 'cubes' ? 'Cube gap' : 'Square gap';
   optThreats.checked = showThreats;
   const bt = $('btnThreats');
   bt.setAttribute('aria-pressed', String(showThreats));
@@ -983,7 +995,7 @@ function savePrefs() {
   try {
     const prev = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
     localStorage.setItem(STATE_KEY, JSON.stringify({
-      ...prev, prefs: { view, spacing, colors, showThreats, showLevels: !levelsEl.classList.contains('hidden') },
+      ...prev, prefs: { view, gaps, colors, showThreats, showLevels: !levelsEl.classList.contains('hidden') },
     }));
   } catch { /* storage unavailable */ }
 }
@@ -994,8 +1006,10 @@ function restore() {
     if (p) {
       if (p.view === 'plates' || p.view === 'cubes') view = p.view;
       for (const v of ['plates', 'cubes'] as View[]) {
-        const n = +p.spacing?.[v];
-        if (n >= SPACING_RANGE[v][0] && n <= SPACING_RANGE[v][1]) spacing[v] = n;
+        for (const k of ['layer', 'cell'] as const) {
+          const n = p.gaps?.[v]?.[k];
+          if (typeof n === 'number' && n >= GAP_RANGE[v][k][0] && n <= GAP_RANGE[v][k][1]) gaps[v][k] = n;
+        }
       }
       showThreats = !!p.showThreats;
       for (const v of ['plates', 'cubes'] as View[]) {

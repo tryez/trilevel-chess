@@ -255,7 +255,8 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
         <button data-view="plates">Plates</button>
         <button data-view="cubes">Cubes</button>
       </div>
-      <label class="opt">Layer spacing <input id="spacing" type="range" min="1.4" max="4" step="0.05" value="2.4"></label>
+      <label class="opt">Layer gap <input id="layerGap" type="range" min="0" max="3" step="0.05" value="0"></label>
+      <label class="opt"><span id="cellGapLbl">Cube gap</span> <input id="cellGap" type="range" min="0" max="1" step="0.01" value="0"></label>
       <label class="opt">Show enemy attacks <input id="optThreats" type="checkbox"></label>
       <label class="opt">Layer boards panel <input id="showLevels" type="checkbox" checked></label>
       <button id="mCam">Reset camera</button>
