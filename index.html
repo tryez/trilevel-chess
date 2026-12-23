@@ -46,8 +46,11 @@ h1,h2,h3{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-hei
 
 #topbtns{position:fixed;top:14px;right:14px;display:flex;gap:8px;z-index:3}
 #topbtns button{background:var(--panel);backdrop-filter:blur(10px);min-width:44px;min-height:44px;display:flex;align-items:center;gap:6px}
-#btnThreats[aria-pressed=true]{background:var(--coral);color:#1a0b08;border-color:var(--coral)}
-#btnThreats svg{width:18px;height:18px}
+#attackBtns{display:flex;gap:4px}
+#attackBtns button svg{width:18px;height:18px}
+#btnEnemy{color:#ff8a9a}#btnMine{color:#8ab4ff}
+#btnEnemy[aria-pressed=true]{background:#ff4d6a;color:#1a0b08;border-color:#ff4d6a}
+#btnMine[aria-pressed=true]{background:#3b82f6;color:#06122a;border-color:#3b82f6}
 
 #levels{position:fixed;top:70px;right:14px;bottom:76px;width:174px;padding:10px;overflow-y:auto;z-index:2;display:flex;flex-direction:column;gap:10px}
 #levels.hidden{display:none}
@@ -61,7 +64,8 @@ h1,h2,h3{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-hei
 .c.pw{color:#fff;text-shadow:0 0 2px #000,0 0 1px #000}
 .c.pb{color:#111;text-shadow:0 0 2px #fff}
 .c.lastm{background:#dfe98a}
-.c.thr{background:#f19a9a}
+.c.thr{background:#f19a9a}.c.mine{background:#93b8f7}.c.both{background:#c4a1f5}
+.c.ins{background:#ff6b81}.c.inssel{background:#ff2d95}
 .c.mv{background:#6fe39a}
 .c.risky{background:#f5b942}
 .c.cap{background:var(--orange)}
@@ -95,6 +99,13 @@ h1,h2,h3{font-family:'Chakra Petch',sans-serif;font-weight:700;margin:0;line-hei
 .pal{display:flex;align-items:center;gap:10px;flex:0 1 210px}
 .pal input[type=color]{width:44px;height:36px;padding:2px;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer;flex:none}
 .pal input[type=range]{flex:1;accent-color:var(--mint)}
+.skies{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:6px}
+.skies button{display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:6px;min-height:0;text-align:left;font-size:13px}
+.skies button i{display:block;height:44px;border-radius:7px;border:1px solid var(--line)}
+.skies button[aria-pressed=true]{border-color:var(--mint);box-shadow:0 0 0 1px var(--mint)}
+.skies button.busy span::after{content:' …'}
+#skyColor{width:44px;height:36px;padding:2px;border:1px solid var(--line);border-radius:8px;background:none;cursor:pointer}
+#skyCredit a{color:var(--mint)}
 .err{color:var(--coral);font-size:13px;margin:0;font-weight:600}
 
 .overlay{position:fixed;inset:0;background:rgba(5,10,11,.55);display:none;align-items:center;justify-content:center;z-index:10;padding:16px}
@@ -122,7 +133,7 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
 .promo button{min-height:72px;font-size:34px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1}
 .promo button span{font-size:12px;margin-top:4px;color:var(--mute)}
 #overText{color:var(--mute);margin:0 0 14px}
-#hint{position:fixed;left:14px;bottom:18px;font-size:13px;color:var(--mute);z-index:1;pointer-events:none}
+#hint{position:fixed;left:14px;bottom:18px;font-size:13px;color:var(--mute);text-shadow:0 1px 3px rgba(0,0,0,.8);z-index:1;pointer-events:none}
 #toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);padding:10px 16px;z-index:20;font-size:14px;pointer-events:none;opacity:0;transition:opacity .2s}
 #toast.show{opacity:1}
 
@@ -130,10 +141,11 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
   #levels{top:auto;bottom:76px;left:14px;right:14px;width:auto;height:150px;flex-direction:row;overflow-x:auto;overflow-y:hidden}
   .lv{flex:none;width:112px}
   #hint{display:none}
-  #hud{padding:10px 12px;width:min(230px,calc(100vw - 170px))}
+  #hud{padding:10px 12px;width:min(230px,calc(100vw - 230px))}
   #hud h1{font-size:16px}
   .legend{display:none}
-  #btnThreats span{display:none}
+  #attackBtns button span{display:none}
+  #attackBtns button{min-width:40px;padding:0 8px}
   #focusbar{gap:0;padding:4px}
   #focusbar button{min-width:38px;padding:0 6px}
   #editor{max-height:52vh;width:calc(100vw - 28px);top:auto;bottom:76px}
@@ -155,6 +167,9 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
     <span><i style="background:#ff8a4c"></i>capture</span>
     <span id="lgRisky" hidden><i style="background:#f5b942"></i>move into attack</span>
     <span id="lgThreat" hidden><i style="background:#ff4d6a"></i>enemy attacks</span>
+    <span id="lgMine" hidden><i style="background:#3b82f6"></i>your attacks</span>
+    <span id="lgBoth" hidden><i style="background:#a855f7"></i>both</span>
+    <span id="lgInsp" hidden><i style="background:#ff2d95"></i>enemy piece's attacks</span>
   </div>
 </section>
 
@@ -194,10 +209,10 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
 </section>
 
 <div id="topbtns">
-  <button id="btnThreats" aria-pressed="false" title="Show squares the enemy attacks (T)">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
-    <span>Threats</span>
-  </button>
+  <div id="attackBtns" role="group" aria-label="Attack overlays">
+    <button id="btnEnemy" aria-pressed="false" title="Show squares the enemy attacks (T)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Enemy</span></button>
+    <button id="btnMine" aria-pressed="false" title="Show squares your pieces attack (M)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg><span>Mine</span></button>
+  </div>
   <button id="btnLevels" title="Toggle layer boards (L)" aria-label="Toggle layer boards">▤</button>
   <button id="btnMenu" title="Menu (Esc)" aria-label="Open menu">☰</button>
 </div>
@@ -257,9 +272,23 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
       </div>
       <label class="opt">Layer gap <input id="layerGap" type="range" min="0" max="3" step="0.05" value="0"></label>
       <label class="opt"><span id="cellGapLbl">Cube gap</span> <input id="cellGap" type="range" min="0" max="1" step="0.01" value="0"></label>
-      <label class="opt">Show enemy attacks <input id="optThreats" type="checkbox"></label>
+      <label class="opt">Show enemy attacks <input id="optEnemy" type="checkbox"></label>
+      <label class="opt">Show my attacks <input id="optMine" type="checkbox"></label>
       <label class="opt">Layer boards panel <input id="showLevels" type="checkbox" checked></label>
       <button id="mCam">Reset camera</button>
+    </div>
+
+    <h3>Background</h3>
+    <div class="col">
+      <div class="skies" id="skyList" role="group" aria-label="Background"></div>
+      <label class="opt">Solid colour <input type="color" id="skyColor" aria-label="Background colour"></label>
+      <div class="row">
+        <button id="skyUpload">Load your own image…</button>
+        <button id="skyRemove" hidden>Remove your image</button>
+      </div>
+      <input type="file" id="skyFile" accept="image/*" hidden>
+      <p class="small">Best with a 360° panorama that’s twice as wide as it is tall (equirectangular).</p>
+      <p class="small" id="skyCredit"></p>
     </div>
 
     <h3 id="palTitle">Colours</h3>
@@ -287,8 +316,9 @@ kbd{font:12px Inter;border:1px solid var(--line);border-radius:4px;padding:0 5px
         <li>Knight: any (2,1,0) jump in any orientation (24 targets).</li>
         <li>Pawn: one forward (two from its start rank), or one straight up/down. Captures diagonally forward on its own layer, or straight forward one layer up or down. Promotes on the far rank of any layer.</li>
         <li>Castling and en passant work within a layer. Draws: 50 moves without a capture or forward pawn move, or threefold repetition.</li>
+        <li>Attack overlays: red = squares the enemy attacks, blue = squares you attack, purple = both. Click an enemy piece to see just the squares it attacks.</li>
         <li>Setups are saved in this browser only. Use “Copy setup code” to share one with a friend.</li>
-        <li>Keys: <kbd>0</kbd> all layers, <kbd>1</kbd>–<kbd>8</kbd> focus a layer (bottom to top), <kbd>T</kbd> threats, <kbd>V</kbd> plates/cubes, <kbd>U</kbd> undo, <kbd>L</kbd> layer boards, <kbd>Esc</kbd> menu. In the editor, right-click removes a piece.</li>
+        <li>Keys: <kbd>0</kbd> all layers, <kbd>1</kbd>–<kbd>8</kbd> focus a layer (bottom to top), <kbd>T</kbd> enemy attacks, <kbd>M</kbd> my attacks, <kbd>V</kbd> plates/cubes, <kbd>U</kbd> undo, <kbd>L</kbd> layer boards, <kbd>Esc</kbd> menu. In the editor, right-click removes a piece.</li>
       </ul>
     </details>
   </div>

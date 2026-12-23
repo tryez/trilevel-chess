@@ -8,6 +8,7 @@ import {
   standardSetup, gameFromSetup, relayer, validateSetup, encodeSetup, decodeSetup,
   parseSetup, armyOn, levelLabel, zeroIndex,
 } from './engine';
+import { SKIES, SkyId, makeSky, IMAGE_SKIES, loadImageSky, fileToSky, storeCustomSky, loadCustomSky, deleteCustomSky } from './sky';
 
 type View = 'plates' | 'cubes';
 type Tool = { kind: 'move' } | { kind: 'erase' } | { kind: 'place'; type: number; color: Color };
@@ -35,7 +36,15 @@ const GAP_RANGE: Record<View, { layer: [number, number]; cell: [number, number] 
 const CELL_H: Record<View, number> = { plates: 0.04, cubes: 1 }; // cell thickness
 const pitch = () => 1 + gaps[view].cell;                       // distance between cell centres
 const layerPitch = () => CELL_H[view] + gaps[view].layer;      // distance between layer centres
-let showThreats = false;
+let showEnemy = false;                   // overlay: squares the opponent attacks
+let showMine = false;
+// background: 'solid', a generated sky id, 'img:<file>' for a bundled photo, or 'custom' for the player's own image
+let sky: string = 'solid';
+let hasCustomSky = false;
+let customThumb = '';
+let skyColor = '#0c1517';                    // overlay: squares the side to move attacks
+let inspected = -1;                      // enemy piece whose attacks are shown
+let inspectSet = new Set<number>();
 let over: Status | null = null;
 const log: string[] = [];
 const cur = () => (editing ? edit : game);
@@ -53,7 +62,38 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#0c1517');
-scene.fog = new THREE.Fog('#0c1517', 45, 90);
+const fog = new THREE.Fog('#0c1517', 45, 90);
+scene.fog = fog;
+type SkyTex = { texture: THREE.Texture; fog: string };
+const skyCache = new Map<string, SkyTex>();
+const skyPending = new Set<string>();
+const PROCEDURAL = new Set<string>(SKIES.map(k => k.id).filter(id => id !== 'solid'));
+const maxSkyWidth = () => Math.min(4096, renderer.capabilities.maxTextureSize);
+function loadSky(id: string): Promise<SkyTex> {
+  if (PROCEDURAL.has(id)) return makeSky(id as Exclude<SkyId, 'solid'>);
+  if (id === 'custom') return loadCustomSky().then(b => { if (!b) throw new Error('no image'); return fileToSky(b, maxSkyWidth()); });
+  const img = IMAGE_SKIES.find(k => k.id === id);
+  if (!img) return Promise.reject(new Error('unknown sky'));
+  return loadImageSky(img.url, maxSkyWidth());
+}
+function applySky() {
+  if (sky === 'solid') {
+    scene.background = new THREE.Color(skyColor);
+    fog.color.set(skyColor);
+    return;
+  }
+  const id = sky, cached = skyCache.get(id);
+  if (cached) { scene.background = cached.texture; fog.color.set(cached.fog); return; }
+  if (skyPending.has(id)) return;
+  skyPending.add(id);
+  if (menuReady) renderMenu();
+  loadSky(id).then(r => {
+    skyCache.set(id, r);
+    if (sky === id) applySky();
+  }).catch(() => {
+    if (sky === id) { sky = 'solid'; applySky(); toast('That background couldn’t be loaded.'); savePrefs(); }
+  }).finally(() => { skyPending.delete(id); if (menuReady) renderMenu(); });
+}
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 200);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
@@ -123,6 +163,7 @@ const PIECE_MAT = {
   normal: [mat('#f2ead8'), mat('#23282b', { roughness: 0.25, metalness: 0.2, emissive: '#1d3a40', emissiveIntensity: 0.6 })],
   faded: [mat('#f2ead8', { transparent: true, opacity: 0.13, depthWrite: false }), mat('#23282b', { transparent: true, opacity: 0.13, depthWrite: false })],
   selected: [mat('#f2ead8', { emissive: '#2f7dff', emissiveIntensity: 0.55 }), mat('#23282b', { emissive: '#2f7dff', emissiveIntensity: 0.7 })],
+  inspected: [mat('#f2ead8', { emissive: '#ff2d55', emissiveIntensity: 0.5 }), mat('#23282b', { emissive: '#ff2d55', emissiveIntensity: 0.75 })],
 };
 
 // ------------------------------------------------------------------ board cells
@@ -155,7 +196,8 @@ const colors: Record<View, Palette> = { plates: { ...DEFAULT_PALETTE.plates }, c
 const HEX = /^#[0-9a-f]{6}$/i;
 
 const COL = {
-  last: new THREE.Color('#e2ec7a'), threat: new THREE.Color('#ff4d6a'),
+  last: new THREE.Color('#e2ec7a'), threat: new THREE.Color('#ff4d6a'), mine: new THREE.Color('#3b82f6'), both: new THREE.Color('#a855f7'),
+  insp: new THREE.Color('#ff4d6a'), inspSel: new THREE.Color('#ff2d95'),
   sel: new THREE.Color('#5ec8ff'), move: new THREE.Color('#4ade80'), risky: new THREE.Color('#f5b942'),
   cap: new THREE.Color('#ff8a4c'), warn: new THREE.Color('#ff3b3b'),
 };
@@ -232,6 +274,10 @@ function label(text: string, color = '#cfe6e2', size = 0.55) {
     const ctx = c.getContext('2d')!;
     ctx.font = '700 84px "Chakra Petch", sans-serif';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 14;
+    ctx.strokeStyle = 'rgba(5,12,14,.6)';
+    ctx.strokeText(text, 128, 68);
     ctx.fillStyle = color;
     ctx.fillText(text, 128, 68);
     const tex = new THREE.CanvasTexture(c);
@@ -250,17 +296,17 @@ const warnMat = new THREE.MeshStandardMaterial({ color: '#ff6b5a', emissive: '#f
 interface Anim { obj: THREE.Object3D; from: THREE.Vector3; to: THREE.Vector3; t0: number; }
 let anims: Anim[] = [];
 interface AnimReq { move: Move; fromPos: THREE.Vector3; rook?: [THREE.Vector3, number] }
-interface Ctx { threats: Set<number>; warn: Set<number>; last?: Move }
+interface Ctx { threats: Set<number>; mine: Set<number>; warn: Set<number>; last?: Move }
 
 function context(): Ctx {
-  if (editing) return { threats: new Set(), warn: new Set() };
+  if (editing) return { threats: new Set(), mine: new Set(), warn: new Set() };
   const g = game;
-  const threats = new Set<number>();
-  if (showThreats && !over) {
-    const opp = (g.turn ^ 1) as Color;
-    for (const sq of g.cells) if (g.isAttacked(sq, opp)) threats.add(sq);
+  const threats = new Set<number>(), mine = new Set<number>();
+  if (!over) for (const sq of g.cells) {
+    if (showEnemy && g.isAttacked(sq, (g.turn ^ 1) as Color)) threats.add(sq);
+    if (showMine && g.isAttacked(sq, g.turn)) mine.add(sq);
   }
-  return { threats, warn: new Set(g.attackedKings(g.turn)), last: g.history[g.history.length - 1] };
+  return { threats, mine, warn: new Set(g.attackedKings(g.turn)), last: g.history[g.history.length - 1] };
 }
 
 function render3D(ctx: Ctx, anim?: AnimReq) {
@@ -280,13 +326,17 @@ function render3D(ctx: Ctx, anim?: AnimReq) {
     const light = (g.X[sq] + g.Y[sq] + z) % 2 === 1;
     let b: Bucket = light ? 'light' : 'dark', c = light ? cL : cD;
     if (sq === selected) { b = 'strong'; c = COL.sel; }
+    else if (sq === inspected) { b = 'strong'; c = COL.inspSel; }
+    else if (inspectSet.has(sq)) { b = 'strong'; c = COL.insp; }
     else if (targets.has(sq)) {
       b = 'strong';
       c = targets.get(sq)![0].capture ? COL.cap : ctx.threats.has(sq) ? COL.risky : COL.move;
     }
     else if (ctx.warn.has(sq)) { b = 'strong'; c = COL.warn; }
     else if (!onFocus) b = 'faded';
+    else if (ctx.threats.has(sq) && ctx.mine.has(sq)) { b = 'soft'; c = COL.both; }
     else if (ctx.threats.has(sq)) { b = 'soft'; c = COL.threat; }
+    else if (ctx.mine.has(sq)) { b = 'soft'; c = COL.mine; }
     else if (ctx.last && (sq === ctx.last.from || sq === ctx.last.to)) { b = 'soft'; c = COL.last; }
     const i = bucketIds[b].length;
     bucketIds[b].push(sq);
@@ -340,7 +390,7 @@ function render3D(ctx: Ctx, anim?: AnimReq) {
     if (!isPiece(p)) continue;
     const c = colorOf(p);
     const faded = focus >= 0 && focus !== g.Z[sq] && !targets.has(sq);
-    const m = new THREE.Mesh(GEOS[typeOf(p)], (sq === selected ? PIECE_MAT.selected : faded ? PIECE_MAT.faded : PIECE_MAT.normal)[c]);
+    const m = new THREE.Mesh(GEOS[typeOf(p)], (sq === selected ? PIECE_MAT.selected : sq === inspected ? PIECE_MAT.inspected : faded && !inspectSet.has(sq) ? PIECE_MAT.faded : PIECE_MAT.normal)[c]);
     m.position.copy(piecePos(sq));
     m.scale.setScalar(scale);
     if (typeOf(p) === KNIGHT) m.rotation.y = c === WHITE ? Math.PI / 2 : -Math.PI / 2;
@@ -402,7 +452,7 @@ canvas.addEventListener('pointermove', e => {
     hoverPending = false;
     const sq = pickSquare(e.clientX, e.clientY);
     const g = cur();
-    const own = sq !== null && isPiece(g.board[sq]) && colorOf(g.board[sq]) === g.turn;
+    const own = sq !== null && isPiece(g.board[sq]);
     canvas.style.cursor = sq !== null && (editing || targets.has(sq) || own) ? 'pointer' : 'default';
   });
 });
@@ -418,7 +468,18 @@ function clickSquare(sq: number, button = 0) {
     return;
   }
   const p = game.board[sq];
+  if (isPiece(p) && colorOf(p) !== game.turn && sq !== inspected) {
+    // enemy piece: show every square it attacks
+    selected = -1;
+    targets = new Map();
+    inspected = sq;
+    inspectSet = new Set(game.attacksFrom(sq));
+    refresh();
+    return;
+  }
   if (isPiece(p) && colorOf(p) === game.turn && sq !== selected) {
+    inspected = -1;
+    inspectSet = new Set();
     selected = sq;
     targets = new Map();
     for (const m of game.legalMoves(game.turn, sq)) {
@@ -431,10 +492,13 @@ function clickSquare(sq: number, button = 0) {
   deselect();
 }
 
+function clearInspect() { inspected = -1; inspectSet = new Set(); }
+
 function deselect() {
-  if (selected < 0) return;
+  if (selected < 0 && inspected < 0) return;
   selected = -1;
   targets = new Map();
+  clearInspect();
   refresh();
 }
 
@@ -447,6 +511,7 @@ function doMove(m: Move) {
   }
   log.push(game.moveText(m));
   game.play(m);
+  clearInspect();
   selected = -1;
   targets = new Map();
   const st = game.status();
@@ -460,6 +525,7 @@ function undo() {
   if (editing || !game.history.length) return;
   game.undo();
   log.pop();
+  clearInspect();
   over = null;
   selected = -1;
   targets = new Map();
@@ -477,6 +543,7 @@ function startFromSetup(s: Setup, message?: string) {
   }
   setup = clone(s);
   game = gameFromSetup(setup);
+  clearInspect();
   log.length = 0;
   over = null;
   selected = -1;
@@ -492,6 +559,7 @@ function startFromSetup(s: Setup, message?: string) {
 
 function enterEditor(from: Setup = setup) {
   editing = true;
+  clearInspect();
   editSetup = clone(from);
   edit = gameFromSetup(editSetup);
   selected = -1;
@@ -665,7 +733,11 @@ function renderPanels(ctx: Ctx) {
       let gl = '';
       if (isPiece(p)) { count++; gl = GLYPH[typeOf(p)]; cls.push(colorOf(p) ? 'pb' : 'pw'); }
       if (ctx.last && (sq === ctx.last.from || sq === ctx.last.to)) cls.push('lastm');
-      if (ctx.threats.has(sq)) cls.push('thr');
+      if (ctx.threats.has(sq) && ctx.mine.has(sq)) cls.push('both');
+      else if (ctx.threats.has(sq)) cls.push('thr');
+      else if (ctx.mine.has(sq)) cls.push('mine');
+      if (inspectSet.has(sq)) cls.push('ins');
+      if (sq === inspected) cls.push('inssel');
       if (targets.has(sq)) cls.push(targets.get(sq)![0].capture ? 'cap' : ctx.threats.has(sq) ? 'risky' : 'mv');
       if (sq === selected) cls.push('sel');
       if (ctx.warn.has(sq)) cls.push('warn');
@@ -699,10 +771,16 @@ function renderPanels(ctx: Ctx) {
   else if (ctx.warn.size) {
     msg.textContent = `King${ctx.warn.size > 1 ? 's' : ''} under attack: ${[...ctx.warn].map(s => game.squareName(s)).join(', ')}`;
     msg.className = 'warn';
+  } else if (inspected >= 0) {
+    const ip = game.board[inspected];
+    msg.textContent = `${colorOf(ip) ? 'Black' : 'White'} ${NAMES[typeOf(ip)]} on ${game.squareName(inspected)} attacks ${inspectSet.size} square${inspectSet.size === 1 ? '' : 's'}.`;
   } else msg.textContent = selected >= 0 ? `${game.squareName(selected)} selected · ${targets.size} target${targets.size === 1 ? '' : 's'}` : 'Click a piece to see where it can go.';
   $('lastmove').textContent = log.length ? `Last: ${log[log.length - 1]}` : '';
   $('log').innerHTML = log.map(s => `<li>${esc(s)}</li>`).join('');
-  $('lgRisky').hidden = $('lgThreat').hidden = !showThreats;
+  $('lgRisky').hidden = $('lgThreat').hidden = !showEnemy;
+  $('lgMine').hidden = !showMine;
+  $('lgBoth').hidden = !(showEnemy && showMine);
+  $('lgInsp').hidden = inspected < 0;
 }
 
 levelsEl.addEventListener('click', e => {
@@ -904,10 +982,14 @@ $('viewSeg').addEventListener('click', e => {
   const b = (e.target as HTMLElement).closest<HTMLElement>('[data-view]');
   if (b) setView(b.dataset.view as View);
 });
-function setThreats(on: boolean) { showThreats = on; refresh(); savePrefs(); }
-$('btnThreats').onclick = () => setThreats(!showThreats);
-const optThreats = $<HTMLInputElement>('optThreats');
-optThreats.onchange = () => setThreats(optThreats.checked);
+function setEnemy(on: boolean) { showEnemy = on; refresh(); savePrefs(); }
+function setMine(on: boolean) { showMine = on; refresh(); savePrefs(); }
+$('btnEnemy').onclick = () => setEnemy(!showEnemy);
+$('btnMine').onclick = () => setMine(!showMine);
+const optEnemy = $<HTMLInputElement>('optEnemy');
+const optMine = $<HTMLInputElement>('optMine');
+optEnemy.onchange = () => setEnemy(optEnemy.checked);
+optMine.onchange = () => setMine(optMine.checked);
 const showLevels = $<HTMLInputElement>('showLevels');
 const toggleLevels = (on = levelsEl.classList.contains('hidden')) => {
   levelsEl.classList.toggle('hidden', !on);
@@ -916,6 +998,60 @@ const toggleLevels = (on = levelsEl.classList.contains('hidden')) => {
 };
 showLevels.onchange = () => toggleLevels(showLevels.checked);
 $('btnLevels').onclick = () => toggleLevels();
+
+// background
+let menuReady = false; // renderMenu needs every menu control, which are set up further down
+const skyList = $('skyList');
+function renderSkyList() {
+  const tile = (id: string, name: string, bg: string) =>
+    `<button data-sky="${esc(id)}" aria-pressed="false" title="${esc(name)}"><i style="${bg}"></i><span>${esc(name)}</span></button>`;
+  skyList.innerHTML =
+    SKIES.map(k => tile(k.id, k.name, k.id === 'solid' ? '' : 'background:' + k.css)).join('') +
+    IMAGE_SKIES.map(k => tile(k.id, k.name, `background:url('${k.url}') center/cover`)).join('') +
+    (hasCustomSky ? tile('custom', 'Your image', customThumb ? `background:url('${customThumb}') center/cover` : '') : '');
+  if (menuReady) renderMenu();
+}
+skyList.addEventListener('click', e => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sky]');
+  if (!b || b.dataset.sky === sky) return;
+  sky = b.dataset.sky!;
+  applySky(); renderMenu(); savePrefs();
+});
+const skyFile = $<HTMLInputElement>('skyFile');
+$('skyUpload').onclick = () => skyFile.click();
+skyFile.onchange = async () => {
+  const f = skyFile.files?.[0];
+  skyFile.value = '';
+  if (!f) return;
+  try {
+    toast('Loading your image…');
+    const r = await fileToSky(f, maxSkyWidth());
+    skyCache.get('custom')?.texture.dispose();
+    skyCache.set('custom', r);
+    try { await storeCustomSky(r.blob); } catch { toast('Shown now, but this browser won’t keep it for next time.'); }
+    if (customThumb) URL.revokeObjectURL(customThumb);
+    customThumb = URL.createObjectURL(r.blob);
+    hasCustomSky = true;
+    sky = 'custom';
+    renderSkyList(); applySky(); savePrefs();
+    toast(r.notPanorama
+      ? 'Loaded. It isn’t 2:1, so it may look stretched: 360° panoramas work best.'
+      : 'Your image is now the background.');
+  } catch { toast('That file couldn’t be read as an image.'); }
+};
+$('skyRemove').onclick = async () => {
+  try { await deleteCustomSky(); } catch { /* ignore */ }
+  skyCache.get('custom')?.texture.dispose();
+  skyCache.delete('custom');
+  hasCustomSky = false;
+  if (customThumb) { URL.revokeObjectURL(customThumb); customThumb = ''; }
+  if (sky === 'custom') { sky = 'solid'; applySky(); }
+  renderSkyList(); savePrefs();
+};
+renderSkyList();
+const skyColorEl = $<HTMLInputElement>('skyColor');
+skyColorEl.oninput = () => { skyColor = skyColorEl.value; sky = 'solid'; applySky(); renderMenu(); };
+skyColorEl.onchange = () => savePrefs();
 
 // colour editor (edits the palette of the current view)
 const COLOR_FIELDS = [['light', 'lightOp'], ['lightEdge', 'lightEdgeOp'], ['dark', 'darkOp'], ['darkEdge', 'darkEdgeOp']] as const;
@@ -928,6 +1064,25 @@ for (const [c, o] of COLOR_FIELDS) {
 $('palReset').onclick = () => { colors[view] = { ...DEFAULT_PALETTE[view] }; refresh(); savePrefs(); };
 
 function renderMenu() {
+  skyList.querySelectorAll<HTMLElement>('[data-sky]').forEach(b => {
+    b.setAttribute('aria-pressed', String(b.dataset.sky === sky));
+    b.classList.toggle('busy', skyPending.has(b.dataset.sky!));
+    if (b.dataset.sky === 'solid') (b.firstElementChild as HTMLElement).style.background = skyColor;
+  });
+  skyColorEl.value = skyColor;
+  $('skyRemove').hidden = !hasCustomSky;
+  const credit = $('skyCredit');
+  const img = IMAGE_SKIES.find(k => k.id === sky);
+  credit.textContent = '';
+  if (img?.credit && (img.credit.author || img.credit.license)) {
+    const c = img.credit;
+    const label = `${img.name}${c.author ? ' by ' + c.author : ''}${c.license ? ' · ' + c.license : ''}`;
+    if (c.url && /^https?:\/\//.test(c.url)) {
+      const a = document.createElement('a');
+      a.href = c.url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = label;
+      credit.append('Background: ', a);
+    } else credit.textContent = 'Background: ' + label;
+  }
   $('palTitle').textContent = `Colours (${view} view)`;
   for (const [c, o] of COLOR_FIELDS) {
     $<HTMLInputElement>('pal_' + c).value = colors[view][c];
@@ -946,10 +1101,11 @@ function renderMenu() {
   layerGapEl.min = String(gr.layer[0]); layerGapEl.max = String(gr.layer[1]); layerGapEl.value = String(gaps[view].layer);
   cellGapEl.min = String(gr.cell[0]); cellGapEl.max = String(gr.cell[1]); cellGapEl.value = String(gaps[view].cell);
   $('cellGapLbl').textContent = view === 'cubes' ? 'Cube gap' : 'Square gap';
-  optThreats.checked = showThreats;
-  const bt = $('btnThreats');
-  bt.setAttribute('aria-pressed', String(showThreats));
-  bt.hidden = editing;
+  optEnemy.checked = showEnemy;
+  optMine.checked = showMine;
+  $('btnEnemy').setAttribute('aria-pressed', String(showEnemy));
+  $('btnMine').setAttribute('aria-pressed', String(showMine));
+  $('attackBtns').hidden = editing;
 }
 
 const overDlg = $('overDlg');
@@ -969,7 +1125,7 @@ addEventListener('keydown', e => {
     if (promoDlg.classList.contains('open')) promoDlg.classList.remove('open');
     else if (overDlg.classList.contains('open')) overDlg.classList.remove('open');
     else if (menu.classList.contains('open')) closeMenu();
-    else if (selected >= 0) { selected = -1; targets = new Map(); refresh(); }
+    else if (selected >= 0 || inspected >= 0) { selected = -1; targets = new Map(); clearInspect(); refresh(); }
     else openMenu();
     return;
   }
@@ -978,7 +1134,8 @@ addEventListener('keydown', e => {
   if (e.key >= '0' && e.key <= '9') { const n = +e.key; if (n <= Lc()) setFocus(n - 1); }
   else if (k === 'u' || (k === 'z' && (e.ctrlKey || e.metaKey))) undo();
   else if (k === 'l') toggleLevels();
-  else if (k === 't' && !editing) setThreats(!showThreats);
+  else if (k === 't' && !editing) setEnemy(!showEnemy);
+  else if (k === 'm' && !editing) setMine(!showMine);
   else if (k === 'v') setView(view === 'plates' ? 'cubes' : 'plates');
 });
 
@@ -995,7 +1152,7 @@ function savePrefs() {
   try {
     const prev = JSON.parse(localStorage.getItem(STATE_KEY) || '{}');
     localStorage.setItem(STATE_KEY, JSON.stringify({
-      ...prev, prefs: { view, gaps, colors, showThreats, showLevels: !levelsEl.classList.contains('hidden') },
+      ...prev, prefs: { view, gaps, colors, showEnemy, showMine, sky, skyColor, showLevels: !levelsEl.classList.contains('hidden') },
     }));
   } catch { /* storage unavailable */ }
 }
@@ -1011,7 +1168,10 @@ function restore() {
           if (typeof n === 'number' && n >= GAP_RANGE[v][k][0] && n <= GAP_RANGE[v][k][1]) gaps[v][k] = n;
         }
       }
-      showThreats = !!p.showThreats;
+      showEnemy = !!(p.showEnemy ?? p.showThreats);
+      showMine = !!p.showMine;
+      if (typeof p.sky === 'string' && (SKIES.some(k => k.id === p.sky) || IMAGE_SKIES.some(k => k.id === p.sky) || p.sky === 'custom')) sky = p.sky;
+      if (HEX.test(p.skyColor)) skyColor = p.skyColor;
       for (const v of ['plates', 'cubes'] as View[]) {
         const q = (p.colors ?? p.palette)?.[v];
         if (!q) continue;
@@ -1038,7 +1198,13 @@ function restore() {
 
 // ------------------------------------------------------------------ start
 
+menuReady = true;
 restore();
+// find out whether a custom image is stored before showing it
+loadCustomSky().then(b => {
+  if (b) { hasCustomSky = true; customThumb = URL.createObjectURL(b); renderSkyList(); }
+  else if (sky === 'custom') sky = 'solid';
+}).catch(() => { if (sky === 'custom') sky = 'solid'; }).finally(applySky);
 if (innerWidth < 700) levelsEl.classList.add('hidden');
 showLevels.checked = !levelsEl.classList.contains('hidden');
 editSetup = setup;

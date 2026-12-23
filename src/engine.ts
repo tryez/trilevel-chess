@@ -243,6 +243,30 @@ export class Game {
     return false;
   }
 
+  /** Every square the piece on `s` attacks (including squares of its own pieces it defends). */
+  attacksFrom(s: number): number[] {
+    const b = this.board, p = b[s];
+    if (!isPiece(p)) return [];
+    const out: number[] = [];
+    const ray = (dirs: number[]) => {
+      for (const d of dirs) for (let i = s + d; b[i] !== OFF; i += d) { out.push(i); if (b[i] !== EMPTY) break; }
+    };
+    const step = (dirs: number[]) => { for (const d of dirs) if (b[s + d] !== OFF) out.push(s + d); };
+    switch (p & TYPE_MASK) {
+      case PAWN: {
+        const fwd = colorOf(p) === WHITE ? this.PW : -this.PW;
+        step([1, -1, this.PA, -this.PA].map(d => d + fwd));
+        break;
+      }
+      case KNIGHT: step(this.dKnight); break;
+      case BISHOP: ray(this.dBishop); break;
+      case ROOK: ray(this.dRook); break;
+      case QUEEN: ray(this.dRook); ray(this.dBishop); ray(this.dCorner); break;
+      case KING: step(this.dKing); break;
+    }
+    return out;
+  }
+
   /** "Last king" rules apply to a side once it has exactly one king left. */
   isLastKingMode(c: Color) { return this.kings[c].length === 1; }
 

@@ -8,7 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "skies": "node scripts/prepare-skies.mjs"
   },
   "keywords": [],
   "author": "",
@@ -18,9 +19,9 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "sharp": "^0.35.6",
     "typescript": "^7.0.2",
     "vite": "^8.3.8",
-    "vite-plugin-singlefile": "^2.3.4",
     "vitest": "^5.1.2"
   },
   "type": "module"

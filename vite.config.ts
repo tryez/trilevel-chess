@@ -1,7 +1,10 @@
 import { defineConfig } from 'vite';
-import { viteSingleFile } from 'vite-plugin-singlefile';
 
 export default defineConfig({
   base: './',
-  plugins: [viteSingleFile()],
+  build: {
+    // photo skies are megabytes each: keep them as separate files that load only when picked
+    assetsInlineLimit: 0,
+    chunkSizeWarningLimit: 1200, // three.js alone is ~700 kB
+  },
 });

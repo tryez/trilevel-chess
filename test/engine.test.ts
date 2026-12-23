@@ -173,3 +173,21 @@ describe('setups', () => {
     expect(validateSetup(fine)).toEqual([]);
   });
 });
+
+describe('attack maps', () => {
+  it('attacksFrom of all pieces matches isAttacked on every square', () => {
+    for (const s of [PRESETS[2].setup, standardSetup(3, [0, 1])]) {
+      const g = gameFromSetup(s);
+      // play a few moves to open lines
+      for (let i = 0; i < 6; i++) g.play(g.legalMoves()[(i * 7) % g.legalMoves().length]);
+      for (const c of [WHITE, BLACK] as const) {
+        const union = new Set<number>();
+        for (const sq of g.cells) {
+          const p = g.board[sq];
+          if (p && p !== 255 && ((p & 8) ? 1 : 0) === c) for (const t of g.attacksFrom(sq)) union.add(t);
+        }
+        for (const sq of g.cells) expect(union.has(sq)).toBe(g.isAttacked(sq, c));
+      }
+    }
+  });
+});
